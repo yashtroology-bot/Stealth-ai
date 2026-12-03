@@ -1,0 +1,195 @@
+"""
+End-to-end local self-test for Stealth DSA & Meeting AI on Windows 10/11:
+  1. Verifies Win32 SetWindowDisplayAffinity(WDA_EXCLUDEFROMCAPTURE) across DSA Panel, Interview Mode & Input Box
+  2. Verifies Multi-Chat Session Manager (`+ New Chat`, tab switching, code extraction)
+  3. Verifies DSA Language Selection, Approach Toggle, Hinglish Toggle & Section Anchors
+  4. Verifies Live LeetCode + Google/Web Search Grounding & Manual Audio Recording Pipeline
+"""
+from __future__ import annotations
+
+import ctypes
+import sys
+from ctypes import wintypes
+from pathlib import Path
+
+import numpy as np
+
+ROOT_DIR = Path(__file__).resolve().parent
+if str(ROOT_DIR) not in sys.path:
+    sys.path.insert(0, str(ROOT_DIR))
+
+
+def _assert_stealth_hwnd(hwnd: int) -> None:
+    from src.stealth_overlay import WDA_EXCLUDEFROMCAPTURE
+
+    user32 = ctypes.windll.user32
+    user32.GetWindowDisplayAffinity.argtypes = [wintypes.HWND, ctypes.POINTER(wintypes.DWORD)]
+    user32.GetWindowDisplayAffinity.restype = wintypes.BOOL
+    affinity = wintypes.DWORD(0)
+    ok = bool(user32.GetWindowDisplayAffinity(hwnd, ctypes.byref(affinity)))
+    assert ok and affinity.value == WDA_EXCLUDEFROMCAPTURE, (
+        f"Expected WDA_EXCLUDEFROMCAPTURE (0x11), got ok={ok}, affinity=0x{affinity.value:x}"
+    )
+
+
+def check_win32_stealth_and_dsa_panel() -> None:
+    from PyQt6.QtWidgets import QApplication
+    from src.session_store import ChatSessionManager
+    from src.stealth_overlay import StealthOverlayWindow, markdown_to_hud_html
+
+    app = QApplication.instance() or QApplication(sys.argv)
+    submitted: list[str] = []
+    selected_langs: list[str] = []
+    sessions = ChatSessionManager(initial_mode="dsa")
+
+    win = StealthOverlayWindow(
+        on_primary_action=lambda: None,
+        on_cancel_listen=lambda: None,
+        on_submit_text=lambda t: submitted.append(t),
+        on_toggle_auto=lambda: None,
+        on_clear=sessions.clear_active_session,
+        on_quit=app.quit,
+        on_new_chat=lambda: (sessions.create_session("dsa"), win.refresh_sessions_bar()),
+        on_switch_chat=lambda sid: (sessions.switch_session(sid), win.refresh_sessions_bar()),
+        on_close_chat=lambda sid: (sessions.close_session(sid), win.refresh_sessions_bar()),
+        on_change_language=lambda l: selected_langs.append(l),
+        on_copy_code=sessions.extract_latest_code,
+        get_active_session=sessions.get_active_session,
+        get_sessions_summary=sessions.list_sessions_summary,
+        get_record_seconds=lambda: 4.2,
+        initial_ui_mode="dsa",
+        initial_language="C++",
+    )
+    win.show()
+    app.processEvents()
+    _assert_stealth_hwnd(int(win.winId()))
+
+    # Test switching languages (C++ -> Python -> Java)
+    win._select_language("Python")
+    win._select_language("Java")
+    assert selected_langs == ["Python", "Java"]
+    _assert_stealth_hwnd(int(win.winId()))
+
+    # Test + New Chat & switching chats
+    win._handle_new_chat_click()
+    app.processEvents()
+    assert len(sessions.list_sessions_summary()) == 2
+    assert sessions.active_id == 2
+    sessions.switch_session(1)
+    win.refresh_sessions_bar()
+    assert sessions.active_id == 1
+
+    # Test switching DSA Panel <-> Interview Mode while preserving stealth
+    win.set_ui_mode("interview")
+    app.processEvents()
+    _assert_stealth_hwnd(int(win.winId()))
+    win.set_ui_mode("dsa")
+    app.processEvents()
+    _assert_stealth_hwnd(int(win.winId()))
+
+    # Test opening Paste/Type input box -> ensure HWND keeps WDA_EXCLUDEFROMCAPTURE!
+    win._toggle_input_panel()
+    app.processEvents()
+    assert win._input_open
+    _assert_stealth_hwnd(int(win.winId()))
+
+    win.prompt_box.setPlainText("Write a function to reverse a linked list in O(n) time.")
+    win._submit_typed_prompt()
+    app.processEvents()
+    assert not win._input_open
+    assert len(submitted) == 1 and "linked list" in submitted[0]
+    _assert_stealth_hwnd(int(win.winId()))
+
+    # Test section anchors & syntax highlighting in DSA HTML renderer
+    sample_md = (
+        "## 🎯 Intuition & Optimal Approach\nTwo pointers.\n"
+        "## 🪜 Step-by-Step Algorithm\n1. **Init:** `l = 0`\n"
+        "## 💻 Optimal Code (C++)\n```cpp\nclass Solution {\npublic:\n    int solve(vector<int>& nums) { return 0; }\n};\n```\n"
+        "## 🔍 Step-by-Step Dry Run\n- **Step 1:** `l=0`\n"
+        "## ⏱️ Time & Space Complexity\n- **Time Complexity:** `O(n)`"
+    )
+    rendered_html = markdown_to_hud_html(sample_md)
+    for expected_anchor in ("sec-intuition", "sec-steps", "sec-code", "sec-dryrun", "sec-complexity"):
+        assert expected_anchor in rendered_html, f"Missing anchor {expected_anchor}"
+
+    # Test 1-click Copy Code extraction & Cross-Question Reference Memory
+    sid, tidx, prior_0, *_ = sessions.start_turn(question="42. Trapping Rain Water", language="C++", approach="Optimal (Best)")
+    assert prior_0 == []
+    sessions.append_turn_delta(sid, tidx, sample_md)
+    lang_tag, extracted_code = sessions.extract_latest_code()
+    assert "class Solution" in extracted_code and lang_tag == "cpp"
+
+    # Turn 2 in same chat -> verify pinned history + memory badge (`🔗 Ref ON`)
+    live_mem, turn_cnt, mins_left, _ = sessions.get_active_memory_status()
+    assert live_mem and turn_cnt == 1 and mins_left >= 44
+    win._get_memory_status = sessions.get_active_memory_status
+    win.refresh_sessions_bar()
+    assert "Ref ON" in win.memory_badge.text()
+
+    sid2, tidx2, prior_1, *_ = sessions.start_turn(
+        question="Why did we use two pointers here and what if n=1?",
+        language="C++",
+        approach="Optimal (Best)",
+    )
+    assert sid2 == sid and tidx2 == 1 and len(prior_1) == 1
+    assert "class Solution" in prior_1[0][1]
+
+    # Test Listen -> Stop & Answer UI state
+    win.set_recording_state(True)
+    assert "Stop & Answer" in win.listen_btn.text()
+    win.set_recording_state(False)
+    assert "Listen" in win.listen_btn.text()
+
+    win.close()
+    print("[PASS] Screen-Share Stealth (0x11) + DSA Panel + Multi-Chat Tabs + Language Picker Verified!")
+
+
+def check_manual_recording_and_dsa_grounding() -> None:
+    from src.audio_listener import SpeakerLoopbackListener, TARGET_SAMPLE_RATE
+    from src.ai_brain import OpenRouterBrain
+    from src.search_service import LiveSearchService
+
+    listener = SpeakerLoopbackListener(auto_mode=False, on_speech_segment=lambda b, d: None)
+    fake_tone = (0.08 * np.sin(np.linspace(0, 50, TARGET_SAMPLE_RATE, dtype=np.float32)))
+    listener._handle_audio_frame(0, fake_tone)
+    assert listener.stop_manual_recording() == []
+
+    listener.start_manual_recording()
+    listener._handle_audio_frame(0, fake_tone)
+    listener._handle_audio_frame(0, np.zeros(TARGET_SAMPLE_RATE * 2, dtype=np.float32))
+    listener._handle_audio_frame(0, fake_tone)
+    segments = listener.stop_manual_recording()
+    assert len(segments) == 1 and segments[0][1] >= 3.9
+
+    assert OpenRouterBrain.is_coding_prompt("Write a Python function for Two Sum with time complexity.")
+    assert not OpenRouterBrain.is_coding_prompt("Tell me about a time you resolved a team conflict.")
+
+    svc = LiveSearchService(enabled=True)
+    res = svc.search_dsa_grounding(
+        "Given n non-negative integers representing an elevation map where the width of each bar is 1, compute how much water it can trap after raining.",
+        coding_language="C++",
+    )
+    assert res.matched_id == "42" and "Trapping Rain Water" in res.matched_title, f"Got: {res}"
+    print(f"[PASS] LeetCode Grounding Matched: {res.badge_text} via {res.provider}!")
+
+
+def check_wasapi_loopback() -> None:
+    import pyaudiowpatch as pyaudio
+    from src.audio_listener import SpeakerLoopbackListener
+
+    listener = SpeakerLoopbackListener(on_speech_segment=lambda b, d: None)
+    p = pyaudio.PyAudio()
+    try:
+        lbs = listener._find_all_loopback_devices(p)
+        names = [d["name"] for d in lbs]
+        print(f"[PASS] Active Loopback Outputs Ready ({len(names)}): {names}")
+    finally:
+        p.terminate()
+
+
+if __name__ == "__main__":
+    print("=== Running Stealth DSA & Meeting AI Self-Verification ===")
+    check_win32_stealth_and_dsa_panel()
+    check_manual_recording_and_dsa_grounding()
+    check_wasapi_loopback()
+    print("=== ALL LOCAL SYSTEM CHECKS PASSED ===")

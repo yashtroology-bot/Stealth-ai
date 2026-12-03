@@ -1,0 +1,1822 @@
+from __future__ import annotations
+
+import ctypes
+import html
+import os
+import re
+import sys
+import threading
+from ctypes import wintypes
+from typing import Callable
+
+from PyQt6.QtCore import QObject, QPoint, QSize, Qt, QTimer, pyqtSignal
+from PyQt6.QtGui import QFont, QGuiApplication, QKeyEvent, QMouseEvent
+from PyQt6.QtWidgets import (
+    QApplication,
+    QFrame,
+    QHBoxLayout,
+    QLabel,
+    QPlainTextEdit,
+    QPushButton,
+    QScrollArea,
+    QTextBrowser,
+    QVBoxLayout,
+    QWidget,
+)
+
+from src.session_store import ChatSession, DSA_APPROACHES, DSA_LANGUAGES, EXPLAIN_STYLES
+
+# Win32 Constants for Screen-Share Stealth & Window Styles
+WDA_EXCLUDEFROMCAPTURE = 0x00000011
+GWL_EXSTYLE = -20
+WS_EX_LAYERED = 0x00080000
+WS_EX_TRANSPARENT = 0x00000020
+WS_EX_TOOLWINDOW = 0x00000080
+WS_EX_NOACTIVATE = 0x08000000
+
+WM_HOTKEY = 0x0312
+WM_QUIT = 0x0012
+MOD_ALT = 0x0001
+MOD_CONTROL = 0x0002
+MOD_SHIFT = 0x0004
+MOD_NOREPEAT = 0x4000
+
+VK_SPACE = 0x20
+VK_UP = 0x26
+VK_DOWN = 0x28
+VK_LEFT = 0x25
+VK_RIGHT = 0x27
+VK_D = 0x44
+VK_G = 0x47
+VK_H = 0x48
+VK_N = 0x4E
+VK_Q = 0x51
+VK_V = 0x56
+
+HOTKEY_LISTEN_OR_ANSWER = 101
+HOTKEY_TOGGLE_HIDE = 102
+HOTKEY_SCROLL_UP = 103
+HOTKEY_SCROLL_DOWN = 104
+HOTKEY_OPACITY_DOWN = 105
+HOTKEY_OPACITY_UP = 106
+HOTKEY_TOGGLE_GHOST = 107
+HOTKEY_QUIT_CTRL = 108
+HOTKEY_QUIT_ALT = 109
+HOTKEY_CLIPBOARD_SOLVE = 110
+HOTKEY_NEW_CHAT = 111
+HOTKEY_TOGGLE_DSA_MODE = 112
+
+
+def _setup_win32_apis():
+    if sys.platform != "win32":
+        return None, None
+    user32 = ctypes.windll.user32
+    kernel32 = ctypes.windll.kernel32
+
+    user32.SetWindowDisplayAffinity.argtypes = [wintypes.HWND, wintypes.DWORD]
+    user32.SetWindowDisplayAffinity.restype = wintypes.BOOL
+
+    ptr_type = ctypes.c_ssize_t
+    user32.GetWindowLongPtrW.argtypes = [wintypes.HWND, ctypes.c_int]
+    user32.GetWindowLongPtrW.restype = ptr_type
+
+    user32.SetWindowLongPtrW.argtypes = [wintypes.HWND, ctypes.c_int, ptr_type]
+    user32.SetWindowLongPtrW.restype = ptr_type
+
+    user32.SetForegroundWindow.argtypes = [wintypes.HWND]
+    user32.SetForegroundWindow.restype = wintypes.BOOL
+
+    user32.RegisterHotKey.argtypes = [
+        wintypes.HWND,
+        ctypes.c_int,
+        wintypes.UINT,
+        wintypes.UINT,
+    ]
+    user32.RegisterHotKey.restype = wintypes.BOOL
+
+    user32.UnregisterHotKey.argtypes = [wintypes.HWND, ctypes.c_int]
+    user32.UnregisterHotKey.restype = wintypes.BOOL
+
+    user32.GetMessageW.argtypes = [
+        ctypes.POINTER(wintypes.MSG),
+        wintypes.HWND,
+        wintypes.UINT,
+        wintypes.UINT,
+    ]
+    user32.GetMessageW.restype = wintypes.BOOL
+
+    user32.PostThreadMessageW.argtypes = [
+        wintypes.DWORD,
+        wintypes.UINT,
+        wintypes.WPARAM,
+        wintypes.LPARAM,
+    ]
+    user32.PostThreadMessageW.restype = wintypes.BOOL
+
+    kernel32.GetCurrentThreadId.argtypes = []
+    kernel32.GetCurrentThreadId.restype = wintypes.DWORD
+    return user32, kernel32
+
+
+USER32, KERNEL32 = _setup_win32_apis()
+
+
+class GlobalHotkeyThread(QObject):
+    hotkey_pressed = pyqtSignal(int)
+
+    def __init__(self) -> None:
+        super().__init__()
+        self._thread_id: int | None = None
+        self._thread: threading.Thread | None = None
+
+    def start(self) -> None:
+        if USER32 is None or self._thread is not None:
+            return
+        self._thread = threading.Thread(
+            target=self._run_loop, name="Win32HotkeyPump", daemon=True
+        )
+        self._thread.start()
+
+    def stop(self) -> None:
+        if USER32 is not None and self._thread_id is not None:
+            USER32.PostThreadMessageW(self._thread_id, WM_QUIT, 0, 0)
+
+    def _run_loop(self) -> None:
+        assert USER32 is not None and KERNEL32 is not None
+        self._thread_id = int(KERNEL32.GetCurrentThreadId())
+
+        bindings = [
+            (HOTKEY_LISTEN_OR_ANSWER, MOD_CONTROL | MOD_SHIFT | MOD_NOREPEAT, VK_SPACE),
+            (HOTKEY_CLIPBOARD_SOLVE, MOD_CONTROL | MOD_SHIFT | MOD_NOREPEAT, VK_V),
+            (HOTKEY_NEW_CHAT, MOD_CONTROL | MOD_SHIFT | MOD_NOREPEAT, VK_N),
+            (HOTKEY_TOGGLE_DSA_MODE, MOD_CONTROL | MOD_SHIFT | MOD_NOREPEAT, VK_D),
+            (HOTKEY_TOGGLE_HIDE, MOD_CONTROL | MOD_SHIFT | MOD_NOREPEAT, VK_H),
+            (HOTKEY_SCROLL_UP, MOD_CONTROL | MOD_SHIFT | MOD_NOREPEAT, VK_UP),
+            (HOTKEY_SCROLL_DOWN, MOD_CONTROL | MOD_SHIFT | MOD_NOREPEAT, VK_DOWN),
+            (HOTKEY_OPACITY_DOWN, MOD_CONTROL | MOD_SHIFT | MOD_NOREPEAT, VK_LEFT),
+            (HOTKEY_OPACITY_UP, MOD_CONTROL | MOD_SHIFT | MOD_NOREPEAT, VK_RIGHT),
+            (HOTKEY_TOGGLE_GHOST, MOD_CONTROL | MOD_SHIFT | MOD_NOREPEAT, VK_G),
+            (HOTKEY_QUIT_CTRL, MOD_CONTROL | MOD_SHIFT | MOD_NOREPEAT, VK_Q),
+            (HOTKEY_QUIT_ALT, MOD_ALT | MOD_NOREPEAT, VK_Q),
+        ]
+
+        registered: list[int] = []
+        for hk_id, mods, vk in bindings:
+            if USER32.RegisterHotKey(None, hk_id, mods, vk):
+                registered.append(hk_id)
+
+        msg = wintypes.MSG()
+        try:
+            while USER32.GetMessageW(ctypes.byref(msg), None, 0, 0) > 0:
+                if msg.message == WM_HOTKEY:
+                    self.hotkey_pressed.emit(int(msg.wParam))
+        finally:
+            for hk_id in registered:
+                USER32.UnregisterHotKey(None, hk_id)
+
+
+class UiBridge(QObject):
+    status_changed = pyqtSignal(str)
+    speaking_changed = pyqtSignal(bool, float)
+    recording_state_changed = pyqtSignal(bool)
+    question_updated = pyqtSignal(str)
+    answer_started = pyqtSignal(str)
+    answer_delta = pyqtSignal(str)
+    answer_finished = pyqtSignal()
+    answer_error = pyqtSignal(str)
+    auto_mode_changed = pyqtSignal(bool)
+    track_changed = pyqtSignal(str)
+    sessions_updated = pyqtSignal()
+    problem_badge_changed = pyqtSignal(str)
+
+
+class PromptTextBox(QPlainTextEdit):
+    """Supports Ctrl+Enter to submit pasted DSA problems or follow-up questions."""
+
+    submitted = pyqtSignal()
+
+    def keyPressEvent(self, event: QKeyEvent) -> None:
+        if event.key() in {Qt.Key.Key_Return, Qt.Key.Key_Enter} and (
+            event.modifiers() & Qt.KeyboardModifier.ControlModifier
+        ):
+            self.submitted.emit()
+            event.accept()
+            return
+        super().keyPressEvent(event)
+
+
+# Lightweight regex syntax highlighter for dark-theme code blocks inside QTextBrowser
+_SYNTAX_KEYWORDS = re.compile(
+    r"\b("
+    r"class|struct|public|private|protected|return|if|else|for|while|do|switch|case|break|continue|"
+    r"def|elif|import|from|in|not|and|or|is|None|True|False|lambda|yield|pass|with|as|try|except|"
+    r"int|long|double|float|bool|boolean|char|void|auto|const|static|final|new|null|nullptr|true|false|"
+    r"vector|string|String|unordered_map|unordered_set|map|set|priority_queue|queue|stack|deque|pair|"
+    r"List|ArrayList|HashMap|HashSet|ArrayDeque|PriorityQueue|Map|Set|Optional|"
+    r"function|let|var|interface|type|number|func|range|make|append|go|defer"
+    r")\b"
+)
+_SYNTAX_NUMBERS = re.compile(r"\b(\d+)\b")
+
+
+def _highlight_code_html(raw_code: str) -> str:
+    """Clean single-pass dark syntax highlighter safe for HTML-escaped code lines."""
+    out_lines: list[str] = []
+    for raw_ln in raw_code.splitlines():
+        escaped = html.escape(raw_ln)
+        stripped = escaped.lstrip()
+        # Whole-line comments
+        if stripped.startswith("//") or stripped.startswith("#"):
+            out_lines.append(f"<span style='color:#64748b;font-style:italic;'>{escaped}</span>")
+            continue
+
+        # Split inline `//` comment safely outside URLs
+        comment_part = ""
+        code_part = escaped
+        if " //" in escaped:
+            idx = escaped.index(" //")
+            code_part = escaped[:idx]
+            comment_part = f"<span style='color:#64748b;font-style:italic;'>{escaped[idx:]}</span>"
+        elif "  #" in escaped:
+            idx = escaped.index("  #")
+            code_part = escaped[:idx]
+            comment_part = f"<span style='color:#64748b;font-style:italic;'>{escaped[idx:]}</span>"
+
+        # Highlight numbers then keywords without colliding with span attributes
+        tokens: list[str] = []
+
+        def _stash_kw(m: re.Match) -> str:
+            w = m.group(1)
+            color = (
+                "#c084fc"
+                if w
+                in {
+                    "class",
+                    "def",
+                    "return",
+                    "if",
+                    "else",
+                    "elif",
+                    "for",
+                    "while",
+                    "break",
+                    "continue",
+                    "func",
+                    "function",
+                    "public",
+                    "private",
+                    "new",
+                    "in",
+                    "range",
+                }
+                else "#38bdf8"
+            )
+            idx_tok = len(tokens)
+            tokens.append(f"<span style='color:{color};font-weight:bold;'>{w}</span>")
+            return f"@@KW{idx_tok}@@"
+
+        code_part = _SYNTAX_KEYWORDS.sub(_stash_kw, code_part)
+        code_part = _SYNTAX_NUMBERS.sub(r"<span style='color:#fbbf24;'>\1</span>", code_part)
+        for idx_tok, tok_html in enumerate(tokens):
+            code_part = code_part.replace(f"@@KW{idx_tok}@@", tok_html)
+
+        out_lines.append(code_part + comment_part)
+    return "\n".join(out_lines)
+
+
+def _detect_section_anchor(heading_text: str) -> tuple[str, str, str]:
+    """Returns `(anchor_name, border_color, bg_color)` for DSA section headings."""
+    low = re.sub(r"[\u2010-\u2015]", "-", heading_text.lower())
+    if "intuition" in low or "approach" in low or "problem" in low:
+        return "sec-intuition", "#10b981", "rgba(6, 78, 59, 0.42)"
+    if "step-by-step algorithm" in low or ("step" in low and "dry" not in low):
+        return "sec-steps", "#38bdf8", "rgba(12, 74, 110, 0.42)"
+    if "code" in low or "solution" in low or "implementation" in low:
+        return "sec-code", "#a855f7", "rgba(76, 29, 149, 0.40)"
+    if "dry run" in low or "trace" in low or "walkthrough" in low:
+        return "sec-dryrun", "#f59e0b", "rgba(120, 53, 15, 0.40)"
+    if "complexity" in low or "edge" in low:
+        return "sec-complexity", "#14b8a6", "rgba(19, 78, 74, 0.42)"
+    return "", "#38bdf8", "rgba(30, 41, 59, 0.55)"
+
+
+def markdown_to_hud_html(md_text: str, font_size_px: int = 14) -> str:
+    if not md_text.strip():
+        return "<span style='color:#94a3b8;'>Waiting for question...</span>"
+
+    code_font_px = max(11, font_size_px - 1)
+    code_blocks: list[str] = []
+
+    def _stash_code(match: re.Match) -> str:
+        lang_tag = (match.group(1) or "code").strip().upper()
+        raw_code = match.group(2).strip("\r\n")
+        highlighted = _highlight_code_html(raw_code)
+        idx = len(code_blocks)
+        code_blocks.append(
+            f"<div style='margin:8px 0;border:1px solid #334155;border-radius:8px;background:#020617;'>"
+            f"<div style='background:#0f172a;padding:4px 10px;border-bottom:1px solid #1e293b;"
+            f"font-size:11px;font-weight:bold;color:#7dd3fc;font-family:Consolas,monospace;'>"
+            f"💻 {html.escape(lang_tag)} — Optimal Implementation (Click [📋 Copy Code] above to copy)</div>"
+            f"<pre style='margin:0;padding:10px 12px;font-family:Consolas,\"Cascadia Code\",monospace;"
+            f"font-size:{code_font_px}px;line-height:1.45;color:#e2e8f0;white-space:pre-wrap;'>{highlighted}</pre>"
+            f"</div>"
+        )
+        return f"@@CODEBLOCK_{idx}@@"
+
+    working = re.sub(r"```([a-zA-Z0-9_+#\-]*)\n?(.*?)```", _stash_code, md_text, flags=re.DOTALL)
+    escaped = html.escape(working)
+
+    escaped = re.sub(
+        r"\*\*(.+?)\*\*",
+        r"<b style='color:#fde047;'>\1</b>",
+        escaped,
+    )
+    escaped = re.sub(
+        r"`([^`\n]+)`",
+        r"<code style='background:#1e293b;color:#7dd3fc;padding:1px 5px;border-radius:4px;font-family:Consolas,monospace;'>\1</code>",
+        escaped,
+    )
+
+    lines = escaped.splitlines()
+    html_lines: list[str] = []
+    for line in lines:
+        stripped = line.strip()
+        if not stripped:
+            html_lines.append("<div style='height:6px;'></div>")
+            continue
+
+        # Markdown Headings (`## ...`, `### ...`)
+        if stripped.startswith("##"):
+            h_txt = stripped.lstrip("#").strip()
+            anchor, border_col, bg_col = _detect_section_anchor(h_txt)
+            anchor_tag = f"<a name='{anchor}'></a>" if anchor else ""
+            html_lines.append(
+                f"{anchor_tag}"
+                f"<div style='margin:11px 0 5px 0;padding:5px 10px;background:{bg_col};"
+                f"border-left:4px solid {border_col};border-radius:5px;"
+                f"font-size:{font_size_px + 1}px;font-weight:bold;color:#f8fafc;'>"
+                f"{h_txt}</div>"
+            )
+            continue
+
+        # Numbered Steps (`1. ...`, `2. ...`)
+        num_m = re.match(r"^(\d+)\.\s+(.*)$", stripped)
+        if num_m:
+            step_no, content = num_m.group(1), num_m.group(2)
+            html_lines.append(
+                f"<div style='margin:4px 0 4px 4px;'>"
+                f"<span style='background:#0369a1;color:#f0f9ff;font-weight:bold;"
+                f"padding:1px 6px;border-radius:999px;font-size:{font_size_px - 2}px;'>{step_no}</span> "
+                f"{content}</div>"
+            )
+            continue
+
+        # Indented Sub-bullets (e.g., Dry Run trace steps)
+        leading_spaces = len(line) - len(line.lstrip(" "))
+        if stripped.startswith(("- ", "* ", "• ")):
+            content = stripped[2:].strip()
+            indent_px = 18 if leading_spaces >= 2 else 6
+            bullet_char = "↳" if leading_spaces >= 2 else "▸"
+            bullet_col = "#fbbf24" if leading_spaces >= 2 else "#38bdf8"
+            html_lines.append(
+                f"<div style='margin:3px 0 3px {indent_px}px;'>"
+                f"<span style='color:{bullet_col};font-weight:bold;'>{bullet_char} </span>{content}</div>"
+            )
+        else:
+            html_lines.append(f"<div style='margin:3px 0;'>{stripped}</div>")
+
+    final_html = "".join(html_lines)
+    for idx, block_html in enumerate(code_blocks):
+        final_html = final_html.replace(f"@@CODEBLOCK_{idx}@@", block_html)
+
+    return (
+        f"<div style='font-size:{font_size_px}px;line-height:1.5;color:#f1f5f9;'>"
+        f"{final_html}</div>"
+    )
+
+
+def render_session_html(
+    session: ChatSession | None,
+    *,
+    ui_mode: str,
+    selected_lang: str,
+    selected_approach: str,
+    explain_style: str,
+    font_size_px: int = 14,
+    streaming_placeholder: bool = False,
+) -> str:
+    if session is None or not session.turns:
+        if ui_mode == "dsa":
+            welcome_md = (
+                "## 🎯 DSA & LeetCode Master Panel Ready!\n"
+                f"- **Selected Language:** `{selected_lang}`  |  **Approach:** `{selected_approach}`  |  **Explanation:** `{explain_style}`\n"
+                "1. **Pick Your Language Above:** Click **`C++`**, **`Python`**, **`Java`**, **`JS`**, **`TS`**, or **`Go`** anytime.\n"
+                "2. **Solve Any Problem in 1 Second:** Copy any LeetCode / OA question (`Ctrl+C`) and press **`Ctrl+Shift+V`** (or click **`📋 Clip Solve`** / **`⌨ Problem Input`**).\n"
+                "3. **Complete Breakdown Every Time:** You'll get **Intuition** → **Step-by-Step Algorithm** → **Optimal Code** → **Step-by-Step Dry Run** → **Exact Time & Space Complexity**!\n"
+                "4. **Multi-Chat Support:** Click **`＋ New Chat`** (`Ctrl+Shift+N`) anytime to start Question 2 or Question 3 while keeping earlier chats saved in tabs above!"
+            )
+        else:
+            welcome_md = (
+                "## 🎯 Live Interview & Multi-Chat Copilot Ready!\n"
+                "- **Voice Question:** Click **`🎙 Listen`** (`Ctrl+Shift+Space`) when the interviewer starts speaking → click again (**`⏹ Stop & Answer`**) when done!\n"
+                "- **DSA / Coding Round:** Switch to **`🧩 DSA Panel`** (`Ctrl+Shift+D`) or press **`Ctrl+Shift+V`** on copied code for full step-by-step solutions + dry run.\n"
+                "- **New Chat Tabs:** Click **`＋ New Chat`** (`Ctrl+Shift+N`) anytime for fresh context."
+            )
+        return markdown_to_hud_html(welcome_md, font_size_px=font_size_px)
+
+    blocks: list[str] = []
+    total = len(session.turns)
+    for idx, turn in enumerate(session.turns):
+        is_last = idx == total - 1
+        q_preview = html.escape(turn.question.strip())
+        if len(q_preview) > 260:
+            q_preview = q_preview[:257] + "..."
+        q_preview = q_preview.replace("\n", " ")
+
+        turn_label = "Problem" if idx == 0 else f"🔗 Cross-Question #{idx}"
+        meta_pills: list[str] = []
+        if turn.matched_badge:
+            meta_pills.append(
+                f"<span style='background:#78350f;color:#fde68a;padding:1px 7px;border-radius:999px;"
+                f"font-size:11px;font-weight:bold;'>🏆 {html.escape(turn.matched_badge)}</span>"
+            )
+        if ui_mode == "dsa" or turn.language:
+            meta_pills.append(
+                f"<span style='background:#0c4a6e;color:#bae6fd;padding:1px 7px;border-radius:999px;"
+                f"font-size:11px;'>{html.escape(turn.language)} • {html.escape(turn.approach)}</span>"
+            )
+        if turn.model_info:
+            meta_pills.append(
+                f"<span style='color:#64748b;font-size:11px;'>⚡ {html.escape(turn.model_info)}</span>"
+            )
+
+        pills_html = " ".join(meta_pills)
+        latest_anchor = "<a name='turn-latest'></a>" if is_last else ""
+
+        q_card = (
+            f"{latest_anchor}"
+            f"<div style='margin:{'2px' if idx == 0 else '14px'} 0 6px 0;padding:6px 10px;"
+            f"background:rgba(15,23,42,0.92);border:1px solid #1e293b;border-left:3px solid #38bdf8;border-radius:6px;'>"
+            f"<div style='margin-bottom:2px;'>"
+            f"<span style='color:#38bdf8;font-weight:bold;font-size:12px;'>{turn_label}:</span> "
+            f"{pills_html}</div>"
+            f"<div style='color:#cbd5e1;font-size:{max(12, font_size_px - 1)}px;'>{q_preview}</div>"
+            f"</div>"
+        )
+
+        if not turn.answer.strip() and is_last and streaming_placeholder:
+            ans_html = (
+                "<div style='padding:10px;color:#38bdf8;font-size:13px;'>"
+                "🔍 Searching Google & Official LeetCode Solutions → Generating Intuition, Step-by-Step, Optimal Code & Dry Run..."
+                "</div>"
+            )
+        else:
+            ans_html = markdown_to_hud_html(turn.answer, font_size_px=font_size_px)
+
+        blocks.append(q_card + ans_html)
+        if not is_last:
+            blocks.append("<hr style='border:0;border-top:1px solid #1e293b;margin:12px 0;'/>")
+
+    return "".join(blocks)
+
+
+class StealthOverlayWindow(QWidget):
+    """
+    100% Screen-Share Invisible (`WDA_EXCLUDEFROMCAPTURE`) Workspace featuring:
+      - Dedicated `🧩 DSA Panel` & `🎙 Interview` modes (`Ctrl+Shift+D`)
+      - Multi-Chat Sessions with `＋ New Chat` (`Ctrl+Shift+N`) & switchable chat tabs
+      - 1-Click DSA Language Pills (`C++`, `Python`, `Java`, `JS`, `TS`, `Go`) + Re-solve in Language
+      - Approach Selector (`Optimal (Best)` / `Brute → Optimal` / `Fast Code + Dry Run`)
+      - Comfort Controls: `English` / `Hinglish` explanation, Font Zoom (`A-`/`A+`), Section Jumpers,
+        1-Click `📋 Copy Code`, Wide/Normal Toggle, and Corner Drag-Resize!
+    """
+
+    DSA_DEFAULT_WIDTH = 980
+    DSA_DEFAULT_HEIGHT = 650
+    DSA_WIDE_WIDTH = 1140
+    DSA_WIDE_HEIGHT = 760
+
+    INTERVIEW_WIDTH = 910
+    INTERVIEW_HEIGHT = 400
+
+    INPUT_EXTRA_HEIGHT = 118
+    COLLAPSED_HEIGHT = 46
+    MIN_PANEL_WIDTH = 740
+    MIN_PANEL_HEIGHT = 320
+
+    def __init__(
+        self,
+        *,
+        on_primary_action: Callable[[], None],
+        on_cancel_listen: Callable[[], None],
+        on_submit_text: Callable[[str], None],
+        on_toggle_auto: Callable[[], None],
+        on_cycle_track: Callable[[], None] | None = None,
+        on_clear: Callable[[], None],
+        on_quit: Callable[[], None],
+        on_new_chat: Callable[[], None] | None = None,
+        on_switch_chat: Callable[[int], None] | None = None,
+        on_close_chat: Callable[[int], None] | None = None,
+        on_change_ui_mode: Callable[[str], None] | None = None,
+        on_change_language: Callable[[str], None] | None = None,
+        on_resolve_in_language: Callable[[str], None] | None = None,
+        on_change_approach: Callable[[str], None] | None = None,
+        on_change_explain_style: Callable[[str], None] | None = None,
+        on_copy_code: Callable[[], tuple[str, str]] | None = None,
+        get_active_session: Callable[[], ChatSession | None] | None = None,
+        get_sessions_summary: Callable[[], list[dict[str, object]]] | None = None,
+        get_memory_status: Callable[[], tuple[bool, int, int, str]] | None = None,
+        get_record_seconds: Callable[[], float] | None = None,
+        companion_url: str | None = None,
+        initial_ui_mode: str = "dsa",
+        initial_language: str = "C++",
+        initial_explain_style: str = "English",
+    ) -> None:
+        super().__init__(None)
+        self._on_primary_action = on_primary_action
+        self._on_cancel_listen = on_cancel_listen
+        self._on_submit_text = on_submit_text
+        self._on_toggle_auto = on_toggle_auto
+        self._on_cycle_track = on_cycle_track or (lambda: None)
+        self._on_clear = on_clear
+        self._on_quit = on_quit
+
+        self._on_new_chat = on_new_chat or (lambda: None)
+        self._on_switch_chat = on_switch_chat or (lambda _sid: None)
+        self._on_close_chat = on_close_chat or (lambda _sid: None)
+        self._on_change_ui_mode = on_change_ui_mode or (lambda _m: None)
+        self._on_change_language = on_change_language or (lambda _l: None)
+        self._on_resolve_in_language = on_resolve_in_language or (lambda _l: None)
+        self._on_change_approach = on_change_approach or (lambda _a: None)
+        self._on_change_explain_style = on_change_explain_style or (lambda _s: None)
+        self._on_copy_code = on_copy_code
+        self._get_active_session = get_active_session
+        self._get_sessions_summary = get_sessions_summary
+        self._get_memory_status = get_memory_status
+        self._get_record_seconds = get_record_seconds
+        self._companion_url = companion_url
+
+        self._ui_mode = initial_ui_mode if initial_ui_mode in {"dsa", "interview"} else "dsa"
+        self._selected_lang = initial_language if initial_language in DSA_LANGUAGES else "C++"
+        self._selected_approach = DSA_APPROACHES[0]
+        self._explain_style = initial_explain_style if initial_explain_style in EXPLAIN_STYLES else "English"
+
+        self._user_opacity = 0.95
+        self._font_size_px = 14
+        self._wide_expanded = False
+        self._custom_size: QSize | None = None
+        self._hidden_by_user = False
+        self._collapsed = False
+        self._input_open = False
+        self._ghost_clickthrough = False
+        self._stealth_verified = False
+        self._auto_enabled = False
+        self._is_recording_manual = False
+        self._is_streaming = False
+        self._raw_answer = ""
+
+        self._drag_offset: QPoint | None = None
+        self._resizing = False
+        self._resize_start_global: QPoint | None = None
+        self._resize_start_size: QSize | None = None
+
+        self._lang_buttons: dict[str, QPushButton] = {}
+
+        self._hotkey_worker = GlobalHotkeyThread()
+        self._hotkey_worker.hotkey_pressed.connect(self._handle_hotkey_id)
+
+        self._rec_timer = QTimer(self)
+        self._rec_timer.setInterval(250)
+        self._rec_timer.timeout.connect(self._refresh_recording_timer)
+
+        # Smooth 45ms render throttle so fast streaming never causes UI jank
+        self._render_timer = QTimer(self)
+        self._render_timer.setSingleShot(True)
+        self._render_timer.setInterval(45)
+        self._render_timer.timeout.connect(self._flush_viewport_render)
+
+        # Refresh live reference-memory countdown badge every 30s
+        self._mem_timer = QTimer(self)
+        self._mem_timer.setInterval(30000)
+        self._mem_timer.timeout.connect(self._refresh_memory_badge)
+        self._mem_timer.start()
+
+        self._init_window_flags(allow_keyboard_focus=False)
+        self._build_ui()
+        self._apply_mode_visibility_and_size(recenter=True)
+
+    def _init_window_flags(self, allow_keyboard_focus: bool) -> None:
+        flags = (
+            Qt.WindowType.FramelessWindowHint
+            | Qt.WindowType.WindowStaysOnTopHint
+            | Qt.WindowType.Tool
+        )
+        if not allow_keyboard_focus:
+            flags |= Qt.WindowType.WindowDoesNotAcceptFocus
+        self.setWindowFlags(flags)
+        self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground, True)
+        self.setAttribute(Qt.WidgetAttribute.WA_ShowWithoutActivating, not allow_keyboard_focus)
+        self.setWindowOpacity(self._user_opacity)
+
+    @staticmethod
+    def _make_btn(label: str, style: str, tooltip: str = "") -> QPushButton:
+        btn = QPushButton(label)
+        btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        btn.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        btn.setFont(QFont("Segoe UI", 8, QFont.Weight.Bold))
+        btn.setStyleSheet(style)
+        if tooltip:
+            btn.setToolTip(tooltip)
+        return btn
+
+    def _build_ui(self) -> None:
+        outer = QVBoxLayout(self)
+        outer.setContentsMargins(0, 0, 0, 0)
+
+        self.card = QFrame(self)
+        self.card.setObjectName("hudCard")
+        self.card.setStyleSheet(
+            """
+            QFrame#hudCard {
+                background-color: rgba(8, 12, 22, 242);
+                border: 1px solid rgba(56, 189, 248, 130);
+                border-radius: 12px;
+            }
+            """
+        )
+        card_layout = QVBoxLayout(self.card)
+        card_layout.setContentsMargins(12, 8, 12, 6)
+        card_layout.setSpacing(6)
+
+        btn_base = (
+            "QPushButton { padding:4px 9px; border-radius:6px; border:1px solid rgba(148,163,184,75); }"
+            "QPushButton:hover { border:1px solid #38bdf8; }"
+        )
+
+        # ====================================================================
+        # ROW 1: Top Stealth Header + Mode Switcher + Voice/Clip/Window Actions
+        # ====================================================================
+        header = QHBoxLayout()
+        header.setSpacing(5)
+
+        self.stealth_badge = QLabel("● STEALTH ON")
+        self.stealth_badge.setFont(QFont("Segoe UI", 8, QFont.Weight.Bold))
+        self.stealth_badge.setStyleSheet(
+            "color:#6ee7b7; background:rgba(6,78,59,215); padding:3px 8px; border-radius:8px;"
+        )
+
+        self.dsa_mode_btn = self._make_btn(
+            "🧩 DSA Panel",
+            btn_base,
+            "Switch to spacious DSA & LeetCode Solver Panel (Ctrl+Shift+D)",
+        )
+        self.dsa_mode_btn.clicked.connect(lambda: self.set_ui_mode("dsa", notify=True))
+
+        self.interview_mode_btn = self._make_btn(
+            "🎙 Interview",
+            btn_base,
+            "Switch to compact Spoken Interview HUD (Ctrl+Shift+D)",
+        )
+        self.interview_mode_btn.clicked.connect(lambda: self.set_ui_mode("interview", notify=True))
+
+        self.problem_badge_label = QLabel("")
+        self.problem_badge_label.setVisible(False)
+        self.problem_badge_label.setFont(QFont("Segoe UI", 8, QFont.Weight.Bold))
+        self.problem_badge_label.setStyleSheet(
+            "color:#fde68a; background:rgba(120,53,15,215); border:1px solid rgba(251,191,36,120); "
+            "padding:2px 8px; border-radius:8px;"
+        )
+
+        self.status_label = QLabel("Ready — Copy problem & press Ctrl+Shift+V or click [🎙 Listen]")
+        self.status_label.setFont(QFont("Segoe UI", 8))
+        self.status_label.setStyleSheet("color:#cbd5e1;")
+
+        self.listen_btn = self._make_btn(
+            "🎙 Listen",
+            btn_base + "QPushButton { background:rgba(5,150,105,225); color:#ecfdf5; }",
+            "Start listening to full spoken question -> click again to Stop & Answer (Ctrl+Shift+Space)",
+        )
+        self.listen_btn.clicked.connect(self._on_primary_action)
+
+        self.cancel_rec_btn = self._make_btn(
+            "Drop",
+            btn_base + "QPushButton { background:rgba(71,85,105,215); color:#f1f5f9; }",
+            "Discard current recording without answering",
+        )
+        self.cancel_rec_btn.setVisible(False)
+        self.cancel_rec_btn.clicked.connect(self._on_cancel_listen)
+
+        self.clip_btn = self._make_btn(
+            "📋 Clip Solve",
+            btn_base + "QPushButton { background:rgba(109,40,217,225); color:#f5f3ff; }",
+            "Solve copied LeetCode/DSA problem or snippet immediately (Ctrl+Shift+V)",
+        )
+        self.clip_btn.clicked.connect(self._solve_from_clipboard)
+
+        self.zoom_out_btn = self._make_btn(
+            "A-",
+            btn_base + "QPushButton { background:rgba(30,41,59,200); color:#cbd5e1; padding:4px 6px; }",
+            "Decrease text & code font size",
+        )
+        self.zoom_out_btn.clicked.connect(lambda: self._adjust_font_size(-1))
+
+        self.zoom_in_btn = self._make_btn(
+            "A+",
+            btn_base + "QPushButton { background:rgba(30,41,59,200); color:#cbd5e1; padding:4px 6px; }",
+            "Increase text & code font size",
+        )
+        self.zoom_in_btn.clicked.connect(lambda: self._adjust_font_size(+1))
+
+        self.expand_btn = self._make_btn(
+            "⤢",
+            btn_base + "QPushButton { background:rgba(30,41,59,210); color:#bae6fd; min-width:22px; }",
+            "Toggle Wide / Standard panel size (or drag bottom-right corner ◢)",
+        )
+        self.expand_btn.clicked.connect(self._toggle_wide_size)
+
+        self.collapse_btn = self._make_btn(
+            "—",
+            btn_base + "QPushButton { background:rgba(30,41,59,210); color:#e2e8f0; min-width:20px; }",
+            "Minimize / Expand panel",
+        )
+        self.collapse_btn.clicked.connect(self._toggle_collapse)
+
+        self.close_btn = self._make_btn(
+            "✕",
+            "QPushButton { background:rgba(185,28,28,230); color:#ffffff; padding:4px 8px; "
+            "border-radius:6px; border:1px solid rgba(248,113,113,120); min-width:20px; }"
+            "QPushButton:hover { background:rgba(220,38,38,255); }",
+            "Close & Quit (Ctrl+Shift+Q / Alt+Q)",
+        )
+        self.close_btn.clicked.connect(self._quit_immediately)
+
+        header.addWidget(self.stealth_badge)
+        header.addWidget(self.dsa_mode_btn)
+        header.addWidget(self.interview_mode_btn)
+        header.addWidget(self.problem_badge_label)
+        header.addWidget(self.status_label, stretch=1)
+        header.addWidget(self.listen_btn)
+        header.addWidget(self.cancel_rec_btn)
+        header.addWidget(self.clip_btn)
+        header.addWidget(self.zoom_out_btn)
+        header.addWidget(self.zoom_in_btn)
+        header.addWidget(self.expand_btn)
+        header.addWidget(self.collapse_btn)
+        header.addWidget(self.close_btn)
+        card_layout.addLayout(header)
+
+        # ====================================================================
+        # ROW 2: Multi-Chat Session Bar (`＋ New Chat` + Switchable Chat Tabs)
+        # ====================================================================
+        self.chat_bar_frame = QFrame(self.card)
+        self.chat_bar_frame.setStyleSheet(
+            "QFrame { background:rgba(15,23,42,195); border:1px solid rgba(51,65,85,110); border-radius:8px; }"
+        )
+        chat_bar = QHBoxLayout(self.chat_bar_frame)
+        chat_bar.setContentsMargins(6, 4, 6, 4)
+        chat_bar.setSpacing(6)
+
+        self.new_chat_btn = self._make_btn(
+            "＋ New Chat",
+            "QPushButton { background:rgba(2,132,199,235); color:#ffffff; padding:4px 11px; "
+            "border-radius:6px; border:1px solid rgba(125,211,252,150); }"
+            "QPushButton:hover { background:rgba(3,105,161,255); }",
+            "Start a brand new clean chat for the next DSA problem or topic (Ctrl+Shift+N)",
+        )
+        self.new_chat_btn.clicked.connect(self._handle_new_chat_click)
+
+        self.tabs_scroll = QScrollArea(self.chat_bar_frame)
+        self.tabs_scroll.setWidgetResizable(True)
+        self.tabs_scroll.setFixedHeight(30)
+        self.tabs_scroll.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        self.tabs_scroll.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        self.tabs_scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        self.tabs_scroll.setStyleSheet("QScrollArea { background:transparent; border:none; }")
+
+        self.tabs_container = QWidget()
+        self.tabs_container.setStyleSheet("background:transparent;")
+        self.tabs_layout = QHBoxLayout(self.tabs_container)
+        self.tabs_layout.setContentsMargins(0, 0, 0, 0)
+        self.tabs_layout.setSpacing(4)
+        self.tabs_layout.addStretch(1)
+        self.tabs_scroll.setWidget(self.tabs_container)
+
+        self.memory_badge = QLabel("○ Fresh Chat")
+        self.memory_badge.setFont(QFont("Segoe UI", 8, QFont.Weight.Bold))
+        self.memory_badge.setToolTip(
+            "Shows whether active chat memory is linked for cross-questions (stays active for 45 mins)"
+        )
+        self.memory_badge.setStyleSheet(
+            "color:#94a3b8; background:rgba(30,41,59,190); padding:2px 8px; border-radius:8px; border:1px solid rgba(71,85,105,120);"
+        )
+
+        self.track_btn = self._make_btn(
+            "Role: ALL 3",
+            btn_base + "QPushButton { background:rgba(15,118,110,205); color:#ccfbf1; }",
+            "Switch Interview Role Focus: ALL 3 -> MERN/FS -> AI ENG -> FRONTEND",
+        )
+        self.track_btn.clicked.connect(self._on_cycle_track)
+
+        self.mode_btn = self._make_btn(
+            "MANUAL",
+            btn_base + "QPushButton { background:rgba(154,52,18,195); color:#fed7aa; }",
+            "Switch between MANUAL push-to-listen and AUTO hands-free voice mode",
+        )
+        self.mode_btn.clicked.connect(self._on_toggle_auto)
+
+        self.clear_btn = self._make_btn(
+            "Clear Chat",
+            btn_base + "QPushButton { background:rgba(30,41,59,200); color:#cbd5e1; }",
+            "Clear messages in the current chat tab",
+        )
+        self.clear_btn.clicked.connect(self._on_clear)
+
+        chat_bar.addWidget(self.new_chat_btn)
+        chat_bar.addWidget(self.tabs_scroll, stretch=1)
+        chat_bar.addWidget(self.memory_badge)
+        chat_bar.addWidget(self.track_btn)
+        chat_bar.addWidget(self.mode_btn)
+        chat_bar.addWidget(self.clear_btn)
+        card_layout.addWidget(self.chat_bar_frame)
+
+        # ====================================================================
+        # ROW 3: Dedicated DSA Controls (Language Pills, Approach, Explain, Copy Code)
+        # ====================================================================
+        self.dsa_toolbar_frame = QFrame(self.card)
+        self.dsa_toolbar_frame.setStyleSheet(
+            "QFrame { background:rgba(15,23,42,225); border:1px solid rgba(56,189,248,95); border-radius:8px; }"
+        )
+        dsa_bar = QHBoxLayout(self.dsa_toolbar_frame)
+        dsa_bar.setContentsMargins(8, 5, 8, 5)
+        dsa_bar.setSpacing(5)
+
+        lang_lbl = QLabel("Code:")
+        lang_lbl.setFont(QFont("Segoe UI", 8, QFont.Weight.Bold))
+        lang_lbl.setStyleSheet("color:#94a3b8; border:none; background:transparent;")
+        dsa_bar.addWidget(lang_lbl)
+
+        short_labels = {
+            "C++": "C++",
+            "Python": "Python",
+            "Java": "Java",
+            "JavaScript": "JS",
+            "TypeScript": "TS",
+            "Go": "Go",
+        }
+        for lang in DSA_LANGUAGES:
+            b = self._make_btn(
+                short_labels.get(lang, lang),
+                btn_base,
+                f"Solve DSA problems in {lang}",
+            )
+            b.clicked.connect(lambda _checked=False, chosen=lang: self._select_language(chosen))
+            self._lang_buttons[lang] = b
+            dsa_bar.addWidget(b)
+
+        self.resolve_lang_btn = self._make_btn(
+            f"🔄 In {self._selected_lang}",
+            btn_base + "QPushButton { background:rgba(30,58,138,210); color:#bae6fd; }",
+            "Re-solve the active chat's DSA problem in the currently selected language!",
+        )
+        self.resolve_lang_btn.clicked.connect(
+            lambda: self._on_resolve_in_language(self._selected_lang)
+        )
+        dsa_bar.addWidget(self.resolve_lang_btn)
+
+        dsa_bar.addSpacing(4)
+
+        self.approach_btn = self._make_btn(
+            f"⚡ {self._selected_approach}",
+            btn_base + "QPushButton { background:rgba(6,95,70,210); color:#d1fae5; }",
+            "Click to cycle DSA Approach detail: Optimal (Best) -> Brute → Optimal -> Fast Code + Dry Run",
+        )
+        self.approach_btn.clicked.connect(self._cycle_approach)
+        dsa_bar.addWidget(self.approach_btn)
+
+        self.explain_btn = self._make_btn(
+            f"🗣 {self._explain_style}",
+            btn_base + "QPushButton { background:rgba(88,28,135,200); color:#f3e8ff; }",
+            "Toggle explanation language between crisp English and easy-to-understand Hinglish!",
+        )
+        self.explain_btn.clicked.connect(self._toggle_explain_style)
+        dsa_bar.addWidget(self.explain_btn)
+
+        dsa_bar.addStretch(1)
+
+        self.input_toggle_btn = self._make_btn(
+            "⌨ Problem / Ask",
+            btn_base + "QPushButton { background:rgba(30,58,138,225); color:#dbeafe; }",
+            "Open input box to paste a DSA problem, starter code, or type a follow-up question",
+        )
+        self.input_toggle_btn.clicked.connect(self._toggle_input_panel)
+        dsa_bar.addWidget(self.input_toggle_btn)
+
+        self.copy_code_btn = self._make_btn(
+            "📋 Copy Code",
+            "QPushButton { background:rgba(13,148,136,230); color:#ffffff; padding:4px 10px; "
+            "border-radius:6px; border:1px solid rgba(94,234,212,140); }"
+            "QPushButton:hover { background:rgba(15,118,110,255); }",
+            "Copy ONLY the clean optimal solution code block from the current answer!",
+        )
+        self.copy_code_btn.clicked.connect(self._copy_solution_code)
+        dsa_bar.addWidget(self.copy_code_btn)
+
+        card_layout.addWidget(self.dsa_toolbar_frame)
+
+        # Compact Interview-only bar for Paste/Type when DSA toolbar is hidden
+        self.interview_subbar = QFrame(self.card)
+        self.interview_subbar.setStyleSheet("QFrame { background:transparent; border:none; }")
+        iv_layout = QHBoxLayout(self.interview_subbar)
+        iv_layout.setContentsMargins(0, 0, 0, 0)
+        iv_layout.setSpacing(6)
+
+        self.question_label = QLabel(
+            "Q: Click [🎙 Listen] (Ctrl+Shift+Space) for voice or switch to [🧩 DSA Panel] for LeetCode!"
+        )
+        self.question_label.setWordWrap(True)
+        self.question_label.setMaximumHeight(40)
+        self.question_label.setFont(QFont("Segoe UI", 9, QFont.Weight.DemiBold))
+        self.question_label.setStyleSheet(
+            "color:#7dd3fc; background:rgba(15,23,42,200); "
+            "border-left:3px solid #38bdf8; padding:4px 8px; border-radius:4px;"
+        )
+        self.iv_input_btn = self._make_btn(
+            "⌨ Paste/Type",
+            btn_base + "QPushButton { background:rgba(30,58,138,215); color:#dbeafe; }",
+            "Open box to paste code or type custom question",
+        )
+        self.iv_input_btn.clicked.connect(self._toggle_input_panel)
+
+        iv_layout.addWidget(self.question_label, stretch=1)
+        iv_layout.addWidget(self.iv_input_btn)
+        card_layout.addWidget(self.interview_subbar)
+
+        # ====================================================================
+        # ROW 4: Collapsible Multi-Line DSA Problem / Follow-Up Composer
+        # ====================================================================
+        self.input_panel = QFrame(self.card)
+        self.input_panel.setVisible(False)
+        self.input_panel.setStyleSheet(
+            "QFrame { background:rgba(15,23,42,235); border:1px solid rgba(56,189,248,125); border-radius:8px; }"
+        )
+        ip_layout = QHBoxLayout(self.input_panel)
+        ip_layout.setContentsMargins(8, 6, 8, 6)
+        ip_layout.setSpacing(6)
+
+        self.prompt_box = PromptTextBox(self.input_panel)
+        self.prompt_box.setPlaceholderText(
+            "Paste full LeetCode / DSA problem + starter signature (Ctrl+V), or ask a follow-up "
+            "(e.g., 'Optimize space to O(1)', 'Dry run with nums=[2,7,11,15]')... Press Ctrl+Enter to Solve!"
+        )
+        self.prompt_box.setFixedHeight(96)
+        self.prompt_box.setStyleSheet(
+            "QPlainTextEdit { background:#020617; color:#f8fafc; border:1px solid #334155; "
+            "border-radius:6px; padding:6px 8px; font-family:Consolas,'Segoe UI',monospace; font-size:12px; }"
+        )
+        self.prompt_box.submitted.connect(self._submit_typed_prompt)
+
+        side_btns = QVBoxLayout()
+        side_btns.setSpacing(4)
+        paste_into_btn = self._make_btn(
+            "📋 Paste Clip",
+            btn_base + "QPushButton { background:rgba(51,65,85,225); color:#e2e8f0; }",
+            "Paste clipboard text into editor",
+        )
+        paste_into_btn.clicked.connect(self._paste_clipboard_into_box)
+
+        clear_box_btn = self._make_btn(
+            "🧹 Clear Box",
+            btn_base + "QPushButton { background:rgba(30,41,59,215); color:#94a3b8; }",
+            "Clear input text box",
+        )
+        clear_box_btn.clicked.connect(self.prompt_box.clear)
+
+        ask_now_btn = self._make_btn(
+            "🚀 Solve ↵",
+            "QPushButton { background:rgba(2,132,199,240); color:#ffffff; padding:5px 10px; "
+            "border-radius:6px; border:1px solid rgba(125,211,252,150); }"
+            "QPushButton:hover { background:rgba(3,105,161,255); }",
+            "Solve with Step-by-Step + Code + Dry Run + Complexity (Ctrl+Enter)",
+        )
+        ask_now_btn.clicked.connect(self._submit_typed_prompt)
+
+        side_btns.addWidget(paste_into_btn)
+        side_btns.addWidget(clear_box_btn)
+        side_btns.addWidget(ask_now_btn)
+        ip_layout.addWidget(self.prompt_box, stretch=1)
+        ip_layout.addLayout(side_btns)
+        card_layout.addWidget(self.input_panel)
+
+        # ====================================================================
+        # ROW 5: Quick Section Jumpers & 1-Click Smart Follow-Up Chips (DSA Mode)
+        # ====================================================================
+        self.jump_bar_frame = QFrame(self.card)
+        self.jump_bar_frame.setStyleSheet("QFrame { background:transparent; border:none; }")
+        jump_bar = QHBoxLayout(self.jump_bar_frame)
+        jump_bar.setContentsMargins(2, 0, 2, 0)
+        jump_bar.setSpacing(4)
+
+        jump_lbl = QLabel("Jump:")
+        jump_lbl.setFont(QFont("Segoe UI", 8))
+        jump_lbl.setStyleSheet("color:#64748b;")
+        jump_bar.addWidget(jump_lbl)
+
+        chip_style = (
+            "QPushButton { background:rgba(15,23,42,210); color:#94a3b8; padding:2px 8px; "
+            "border-radius:999px; border:1px solid rgba(51,65,85,140); font-size:11px; }"
+            "QPushButton:hover { color:#f8fafc; border:1px solid #38bdf8; background:rgba(30,41,59,235); }"
+        )
+        for title, anchor in [
+            ("🎯 Intuition", "sec-intuition"),
+            ("🪜 Steps", "sec-steps"),
+            ("💻 Code", "sec-code"),
+            ("🔍 Dry Run", "sec-dryrun"),
+            ("⏱ Complexity", "sec-complexity"),
+            ("⬆ Top", "__top__"),
+        ]:
+            jb = self._make_btn(title, chip_style, f"Jump directly to {title}")
+            jb.clicked.connect(lambda _c=False, a=anchor: self._jump_to_section(a))
+            jump_bar.addWidget(jb)
+
+        jump_bar.addStretch(1)
+
+        fu_lbl = QLabel("Quick Ask:")
+        fu_lbl.setFont(QFont("Segoe UI", 8))
+        fu_lbl.setStyleSheet("color:#64748b;")
+        jump_bar.addWidget(fu_lbl)
+
+        followup_style = (
+            "QPushButton { background:rgba(30,41,59,215); color:#bae6fd; padding:2px 8px; "
+            "border-radius:999px; border:1px solid rgba(56,189,248,90); font-size:11px; }"
+            "QPushButton:hover { background:rgba(2,132,199,210); color:#ffffff; }"
+        )
+        quick_followups = [
+            (
+                "🪜 Brute→Optimal",
+                "Explain the complete progression from Brute Force -> Better -> Optimal approach for this problem with Time & Space complexity of each.",
+            ),
+            (
+                "🔍 Deeper Dry Run",
+                "Give a super detailed line-by-line dry run on 2 test cases (1 normal case + 1 tricky edge case) showing every variable value.",
+            ),
+            (
+                "🗣 What to Speak",
+                "Give me the exact natural script to speak out loud to the interviewer while explaining my intuition and coding this solution.",
+            ),
+        ]
+        for label_txt, prompt_txt in quick_followups:
+            fb = self._make_btn(label_txt, followup_style, prompt_txt)
+            fb.clicked.connect(lambda _c=False, p=prompt_txt: self._submit_quick_followup(p))
+            jump_bar.addWidget(fb)
+
+        card_layout.addWidget(self.jump_bar_frame)
+
+        # ====================================================================
+        # ROW 6: Rich Streaming Answer & Multi-Turn Chat Viewport
+        # ====================================================================
+        self.answer_view = QTextBrowser(self.card)
+        self.answer_view.setOpenExternalLinks(False)
+        self.answer_view.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        self.answer_view.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        self.answer_view.setStyleSheet(
+            """
+            QTextBrowser {
+                background: rgba(11, 17, 32, 195);
+                border: 1px solid rgba(51, 65, 85, 135);
+                border-radius: 8px;
+                padding: 8px 10px;
+                color: #f8fafc;
+            }
+            QScrollBar:vertical {
+                background: rgba(15, 23, 42, 120); width: 8px; margin: 2px; border-radius: 4px;
+            }
+            QScrollBar::handle:vertical {
+                background: rgba(100, 116, 139, 165); border-radius: 4px; min-height: 28px;
+            }
+            QScrollBar::handle:vertical:hover {
+                background: rgba(56, 189, 248, 210);
+            }
+            QScrollBar::add-line:vertical, QScrollBar::sub-line:vertical { height: 0px; }
+            """
+        )
+        card_layout.addWidget(self.answer_view, stretch=1)
+
+        # ====================================================================
+        # ROW 7: Footer Shortcut Strip + Drag-Resize Grip (`◢`)
+        # ====================================================================
+        footer_row = QHBoxLayout()
+        footer_row.setContentsMargins(2, 0, 2, 0)
+        footer_row.setSpacing(6)
+
+        footer_text = (
+            "Ctrl+Shift+V: Solve Copied Problem  |  Ctrl+Shift+N: New Chat  |  Ctrl+Shift+D: DSA/Interview Mode  |  "
+            "Ctrl+Shift+Space: Listen/Stop  |  Ctrl+Shift+H: Hide  |  Ctrl+Shift+Q: Quit"
+        )
+        if self._companion_url:
+            footer_text += f"  |  Phone: {self._companion_url}"
+
+        self.footer_label = QLabel(footer_text)
+        self.footer_label.setFont(QFont("Segoe UI", 7))
+        self.footer_label.setStyleSheet("color:#64748b;")
+
+        self.resize_grip_label = QLabel("◢")
+        self.resize_grip_label.setToolTip("Drag corner to resize panel freely")
+        self.resize_grip_label.setFont(QFont("Segoe UI", 9, QFont.Weight.Bold))
+        self.resize_grip_label.setStyleSheet("color:#475569; padding-left:4px;")
+        self.resize_grip_label.setCursor(Qt.CursorShape.SizeFDiagCursor)
+
+        footer_row.addWidget(self.footer_label, stretch=1)
+        footer_row.addWidget(self.resize_grip_label)
+        card_layout.addLayout(footer_row)
+
+        outer.addWidget(self.card)
+
+        self._refresh_mode_buttons_style()
+        self._refresh_language_buttons_style()
+        self.refresh_sessions_bar()
+        self._flush_viewport_render()
+
+    # ---- Sizing, Positioning & Mode Switching ----
+
+    def _target_dimensions(self) -> tuple[int, int]:
+        screen = QGuiApplication.primaryScreen()
+        max_w = (screen.availableGeometry().width() - 24) if screen else 1400
+        max_h = (screen.availableGeometry().height() - 28) if screen else 860
+
+        if self._collapsed:
+            w = self._custom_size.width() if self._custom_size else (
+                self.DSA_DEFAULT_WIDTH if self._ui_mode == "dsa" else self.INTERVIEW_WIDTH
+            )
+            return min(w, max_w), self.COLLAPSED_HEIGHT
+
+        if self._custom_size is not None:
+            base_w = self._custom_size.width()
+            base_h = self._custom_size.height()
+        elif self._ui_mode == "dsa":
+            base_w = self.DSA_WIDE_WIDTH if self._wide_expanded else self.DSA_DEFAULT_WIDTH
+            base_h = self.DSA_WIDE_HEIGHT if self._wide_expanded else self.DSA_DEFAULT_HEIGHT
+        else:
+            base_w = self.DSA_DEFAULT_WIDTH if self._wide_expanded else self.INTERVIEW_WIDTH
+            base_h = (self.INTERVIEW_HEIGHT + 150) if self._wide_expanded else self.INTERVIEW_HEIGHT
+
+        if self._input_open:
+            base_h += self.INPUT_EXTRA_HEIGHT
+
+        return min(max(self.MIN_PANEL_WIDTH, base_w), max_w), min(max(self.MIN_PANEL_HEIGHT, base_h), max_h)
+
+    def _position_top_center(self) -> None:
+        screen = QGuiApplication.primaryScreen()
+        if screen is None:
+            self.move(180, 10)
+            return
+        geom = screen.availableGeometry()
+        x = geom.x() + max(8, (geom.width() - self.width()) // 2)
+        y = geom.y() + 8
+        self.move(x, y)
+
+    def _recompute_height(self) -> None:
+        w, h = self._target_dimensions()
+        self.setFixedSize(w, h)
+        self.apply_win32_stealth()
+
+    def _apply_mode_visibility_and_size(self, recenter: bool = False) -> None:
+        is_dsa = self._ui_mode == "dsa"
+        if not self._collapsed:
+            self.chat_bar_frame.setVisible(True)
+            self.dsa_toolbar_frame.setVisible(is_dsa)
+            self.jump_bar_frame.setVisible(is_dsa)
+            self.interview_subbar.setVisible(not is_dsa)
+            self.track_btn.setVisible(not is_dsa)
+            self.answer_view.setVisible(True)
+            self.footer_label.setVisible(True)
+            self.resize_grip_label.setVisible(True)
+
+        w, h = self._target_dimensions()
+        self.setFixedSize(w, h)
+        if recenter:
+            self._position_top_center()
+        else:
+            # Keep window inside screen horizontally when growing from Interview -> DSA
+            screen = QGuiApplication.primaryScreen()
+            if screen is not None:
+                geom = screen.availableGeometry()
+                nx = min(max(geom.x() + 4, self.x()), geom.right() - w - 4)
+                ny = min(max(geom.y() + 4, self.y()), geom.bottom() - min(h, 120))
+                self.move(nx, ny)
+        self.apply_win32_stealth()
+        self._flush_viewport_render()
+
+    def set_ui_mode(self, mode: str, notify: bool = False) -> None:
+        if mode not in {"dsa", "interview"}:
+            return
+        if self._collapsed:
+            self._collapsed = False
+            self.collapse_btn.setText("—")
+        self._ui_mode = mode
+        self._custom_size = None
+        self._refresh_mode_buttons_style()
+        self._apply_mode_visibility_and_size(recenter=False)
+        if notify:
+            self._on_change_ui_mode(mode)
+
+    def _refresh_mode_buttons_style(self) -> None:
+        active_dsa = (
+            "QPushButton { background:rgba(2,132,199,240); color:#ffffff; padding:4px 10px; "
+            "border-radius:6px; border:1px solid #7dd3fc; }"
+        )
+        active_iv = (
+            "QPushButton { background:rgba(5,150,105,235); color:#ffffff; padding:4px 10px; "
+            "border-radius:6px; border:1px solid #6ee7b7; }"
+        )
+        inactive = (
+            "QPushButton { background:rgba(30,41,59,190); color:#94a3b8; padding:4px 10px; "
+            "border-radius:6px; border:1px solid rgba(71,85,105,110); }"
+            "QPushButton:hover { color:#e2e8f0; border:1px solid #38bdf8; }"
+        )
+        self.dsa_mode_btn.setStyleSheet(active_dsa if self._ui_mode == "dsa" else inactive)
+        self.interview_mode_btn.setStyleSheet(
+            active_iv if self._ui_mode == "interview" else inactive
+        )
+
+    def _refresh_language_buttons_style(self) -> None:
+        active_style = (
+            "QPushButton { background:rgba(2,132,199,240); color:#ffffff; padding:3px 9px; "
+            "border-radius:6px; border:1px solid #7dd3fc; }"
+        )
+        inactive_style = (
+            "QPushButton { background:rgba(30,41,59,200); color:#cbd5e1; padding:3px 9px; "
+            "border-radius:6px; border:1px solid rgba(100,116,139,95); }"
+            "QPushButton:hover { border:1px solid #38bdf8; color:#ffffff; }"
+        )
+        for lang, btn in self._lang_buttons.items():
+            btn.setStyleSheet(active_style if lang == self._selected_lang else inactive_style)
+        if hasattr(self, "resolve_lang_btn"):
+            self.resolve_lang_btn.setText(f"🔄 In {self._selected_lang}")
+
+    def _select_language(self, lang: str) -> None:
+        if lang not in DSA_LANGUAGES:
+            return
+        self._selected_lang = lang
+        self._refresh_language_buttons_style()
+        self._on_change_language(lang)
+        self._flush_viewport_render()
+
+    def _cycle_approach(self) -> None:
+        idx = (
+            DSA_APPROACHES.index(self._selected_approach)
+            if self._selected_approach in DSA_APPROACHES
+            else 0
+        )
+        self._selected_approach = DSA_APPROACHES[(idx + 1) % len(DSA_APPROACHES)]
+        self.approach_btn.setText(f"⚡ {self._selected_approach}")
+        self._on_change_approach(self._selected_approach)
+        self._flush_viewport_render()
+
+    def _toggle_explain_style(self) -> None:
+        self._explain_style = "Hinglish" if self._explain_style == "English" else "English"
+        self.explain_btn.setText(f"🗣 {self._explain_style}")
+        self._on_change_explain_style(self._explain_style)
+        self._flush_viewport_render()
+
+    def _adjust_font_size(self, delta: int) -> None:
+        self._font_size_px = max(11, min(19, self._font_size_px + delta))
+        self._flush_viewport_render()
+
+    def _toggle_wide_size(self) -> None:
+        self._custom_size = None
+        self._wide_expanded = not self._wide_expanded
+        self.expand_btn.setText("⤡" if self._wide_expanded else "⤢")
+        self._apply_mode_visibility_and_size(recenter=False)
+
+    # ---- Multi-Chat Session Tabs Bar ----
+
+    def _handle_new_chat_click(self) -> None:
+        if self._collapsed:
+            self._toggle_collapse()
+        self._on_new_chat()
+
+    def refresh_sessions_bar(self) -> None:
+        if not hasattr(self, "tabs_layout"):
+            return
+        while self.tabs_layout.count() > 0:
+            item = self.tabs_layout.takeAt(0)
+            w = item.widget()
+            if w is not None:
+                w.deleteLater()
+
+        summaries = self._get_sessions_summary() if self._get_sessions_summary else []
+        if not summaries:
+            summaries = [{"id": 1, "title": "Chat 1", "active": True, "turn_count": 0}]
+
+        total_tabs = len(summaries)
+        for idx, info in enumerate(summaries, start=1):
+            sid = int(info["id"])  # type: ignore[arg-type]
+            title = str(info.get("title") or f"Chat {idx}")
+            is_active = bool(info.get("active"))
+
+            pill = QFrame(self.tabs_container)
+            if is_active:
+                pill.setStyleSheet(
+                    "QFrame { background:rgba(14,116,144,215); border:1px solid #38bdf8; border-radius:6px; }"
+                )
+            else:
+                pill.setStyleSheet(
+                    "QFrame { background:rgba(30,41,59,185); border:1px solid rgba(71,85,105,110); border-radius:6px; }"
+                )
+            p_lay = QHBoxLayout(pill)
+            p_lay.setContentsMargins(6, 1, 4, 1)
+            p_lay.setSpacing(3)
+
+            tab_btn = QPushButton(f"💬 {title}")
+            tab_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+            tab_btn.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+            tab_btn.setFont(
+                QFont("Segoe UI", 8, QFont.Weight.Bold if is_active else QFont.Weight.Normal)
+            )
+            tab_btn.setStyleSheet(
+                f"QPushButton {{ background:transparent; border:none; padding:2px 3px; "
+                f"color:{'#ffffff' if is_active else '#cbd5e1'}; }}"
+                f"QPushButton:hover {{ color:#7dd3fc; }}"
+            )
+            tab_btn.clicked.connect(lambda _c=False, target=sid: self._on_switch_chat(target))
+            p_lay.addWidget(tab_btn)
+
+            if total_tabs > 1:
+                close_tab_btn = QPushButton("×")
+                close_tab_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+                close_tab_btn.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+                close_tab_btn.setToolTip("Close this chat tab")
+                close_tab_btn.setStyleSheet(
+                    "QPushButton { background:transparent; border:none; color:#94a3b8; "
+                    "font-weight:bold; font-size:12px; padding:0 3px; }"
+                    "QPushButton:hover { color:#f87171; }"
+                )
+                close_tab_btn.clicked.connect(
+                    lambda _c=False, target=sid: self._on_close_chat(target)
+                )
+                p_lay.addWidget(close_tab_btn)
+
+            self.tabs_layout.addWidget(pill)
+
+        self.tabs_layout.addStretch(1)
+
+        # Update problem badge & context memory indicator from active session
+        active_sess = self._get_active_session() if self._get_active_session else None
+        badge = active_sess.active_problem_badge if active_sess else ""
+        self.set_problem_badge(badge)
+        self._refresh_memory_badge()
+        self._flush_viewport_render()
+
+    def _refresh_memory_badge(self) -> None:
+        if not hasattr(self, "memory_badge"):
+            return
+        if self._get_memory_status is not None:
+            live, turns, mins_left, ref_title = self._get_memory_status()
+        else:
+            active_sess = self._get_active_session() if self._get_active_session else None
+            turns = len(active_sess.turns) if active_sess else 0
+            live = turns > 0
+            mins_left = 45
+            ref_title = active_sess.title if active_sess else ""
+
+        if live:
+            t_word = "turn" if turns == 1 else "turns"
+            self.memory_badge.setText(f"🔗 Ref ON ({turns} {t_word} • {mins_left}m)")
+            self.memory_badge.setStyleSheet(
+                "color:#6ee7b7; background:rgba(6,78,59,215); padding:2px 8px; "
+                "border-radius:8px; border:1px solid rgba(52,211,153,130);"
+            )
+            self.memory_badge.setToolTip(
+                f"Active Reference Linked to '{ref_title}' ({mins_left} mins remaining). "
+                "Any spoken or typed cross-question in this chat remembers the problem, code & dry run!"
+            )
+            if hasattr(self, "prompt_box"):
+                self.prompt_box.setPlaceholderText(
+                    f"🔗 Cross-Question Reference ACTIVE ({ref_title})! Ask any follow-up "
+                    "('Why is while loop O(n)?', 'What if duplicates?', 'Solve using Stack instead') "
+                    "or click [＋ New Chat] for a separate problem... (Ctrl+Enter)"
+                )
+        else:
+            self.memory_badge.setText("○ Fresh Chat")
+            self.memory_badge.setStyleSheet(
+                "color:#94a3b8; background:rgba(30,41,59,190); padding:2px 8px; "
+                "border-radius:8px; border:1px solid rgba(71,85,105,120);"
+            )
+            if hasattr(self, "prompt_box"):
+                self.prompt_box.setPlaceholderText(
+                    "Paste full LeetCode / DSA problem + starter signature (Ctrl+V), or type any question... "
+                    "Press Ctrl+Enter to Solve!"
+                )
+
+    def set_problem_badge(self, badge: str) -> None:
+        if badge:
+            self.problem_badge_label.setText(f"🏆 {badge}")
+            self.problem_badge_label.setVisible(True)
+        else:
+            self.problem_badge_label.setText("")
+            self.problem_badge_label.setVisible(False)
+
+    # ---- Drag-to-move header & Corner Drag-to-Resize ----
+
+    def mousePressEvent(self, event: QMouseEvent) -> None:
+        if event.button() == Qt.MouseButton.LeftButton:
+            pos = event.position().toPoint()
+            # Bottom-right 24x24px corner -> free resize!
+            if (
+                not self._collapsed
+                and pos.x() >= self.width() - 26
+                and pos.y() >= self.height() - 26
+            ):
+                self._resizing = True
+                self._resize_start_global = event.globalPosition().toPoint()
+                base_h = self.height() - (self.INPUT_EXTRA_HEIGHT if self._input_open else 0)
+                self._resize_start_size = QSize(self.width(), base_h)
+                event.accept()
+                return
+
+            if pos.y() <= 46:
+                self._drag_offset = (
+                    event.globalPosition().toPoint() - self.frameGeometry().topLeft()
+                )
+                event.accept()
+                return
+        super().mousePressEvent(event)
+
+    def mouseMoveEvent(self, event: QMouseEvent) -> None:
+        if (
+            self._resizing
+            and self._resize_start_global is not None
+            and self._resize_start_size is not None
+            and (event.buttons() & Qt.MouseButton.LeftButton)
+        ):
+            delta = event.globalPosition().toPoint() - self._resize_start_global
+            new_w = max(self.MIN_PANEL_WIDTH, self._resize_start_size.width() + delta.x())
+            new_h = max(self.MIN_PANEL_HEIGHT, self._resize_start_size.height() + delta.y())
+            self._custom_size = QSize(new_w, new_h)
+            self._recompute_height()
+            event.accept()
+            return
+
+        if self._drag_offset is not None and (event.buttons() & Qt.MouseButton.LeftButton):
+            self.move(event.globalPosition().toPoint() - self._drag_offset)
+            event.accept()
+            return
+        super().mouseMoveEvent(event)
+
+    def mouseReleaseEvent(self, event: QMouseEvent) -> None:
+        self._drag_offset = None
+        self._resizing = False
+        self._resize_start_global = None
+        self._resize_start_size = None
+        super().mouseReleaseEvent(event)
+
+    def showEvent(self, event) -> None:
+        super().showEvent(event)
+        self.apply_win32_stealth()
+
+    def apply_win32_stealth(self) -> None:
+        if USER32 is None:
+            self.stealth_badge.setText("● DEV MODE")
+            return
+
+        hwnd = int(self.winId())
+        ok = bool(USER32.SetWindowDisplayAffinity(hwnd, WDA_EXCLUDEFROMCAPTURE))
+
+        ex_style = USER32.GetWindowLongPtrW(hwnd, GWL_EXSTYLE)
+        desired = ex_style | WS_EX_LAYERED | WS_EX_TOOLWINDOW
+
+        if self._input_open:
+            desired &= ~WS_EX_NOACTIVATE
+        else:
+            desired |= WS_EX_NOACTIVATE
+
+        if self._ghost_clickthrough and not self._input_open:
+            desired |= WS_EX_TRANSPARENT
+        else:
+            desired &= ~WS_EX_TRANSPARENT
+
+        USER32.SetWindowLongPtrW(hwnd, GWL_EXSTYLE, desired)
+        self._stealth_verified = ok
+        self._refresh_stealth_badge()
+
+    def _refresh_stealth_badge(self) -> None:
+        if self._is_recording_manual:
+            secs = int(self._get_record_seconds()) if self._get_record_seconds else 0
+            self.stealth_badge.setText(f"● LISTENING ({secs:02d}s)")
+            self.stealth_badge.setStyleSheet(
+                "color:#fef08a; background:rgba(185,28,28,235); padding:3px 8px; border-radius:8px;"
+            )
+        elif self._stealth_verified:
+            mode_txt = "GHOST ON" if self._ghost_clickthrough else "STEALTH ON"
+            self.stealth_badge.setText(f"● {mode_txt}")
+            self.stealth_badge.setStyleSheet(
+                "color:#6ee7b7; background:rgba(6,78,59,215); padding:3px 8px; border-radius:8px;"
+            )
+
+    def register_global_hotkeys(self, app: QApplication) -> None:
+        self._hotkey_worker.start()
+
+    def unregister_global_hotkeys(self) -> None:
+        self._hotkey_worker.stop()
+
+    def _quit_immediately(self) -> None:
+        try:
+            self.unregister_global_hotkeys()
+            self._on_quit()
+        finally:
+            os._exit(0)
+
+    # ---- Clipboard, Input Box, Section Jump & Copy Code Handlers ----
+
+    def _solve_from_clipboard(self) -> None:
+        if self._hidden_by_user:
+            self._toggle_visibility()
+        if self._collapsed:
+            self._toggle_collapse()
+
+        clip_text = (QApplication.clipboard().text() or "").strip()
+        if not clip_text:
+            self.set_status("Clipboard is empty! Copy problem/code with Ctrl+C first.")
+            return
+        self._on_submit_text(clip_text)
+
+    def _copy_solution_code(self) -> None:
+        lang_tag = ""
+        code_str = ""
+        if self._on_copy_code is not None:
+            lang_tag, code_str = self._on_copy_code()
+        elif self._raw_answer:
+            m = re.findall(r"```([a-zA-Z0-9_+#\-]*)\n(.*?)```", self._raw_answer, re.DOTALL)
+            if m:
+                lang_tag, code_str = max(m, key=lambda x: len(x[1].strip()))
+                code_str = code_str.strip()
+
+        if not code_str:
+            self.set_status("No code block in current chat yet!")
+            return
+
+        QApplication.clipboard().setText(code_str)
+        self.copy_code_btn.setText("✓ Copied!")
+        self.set_status(f"Copied clean {lang_tag or self._selected_lang} code to clipboard!")
+        QTimer.singleShot(1600, lambda: self.copy_code_btn.setText("📋 Copy Code"))
+
+    def _jump_to_section(self, anchor: str) -> None:
+        if anchor == "__top__":
+            self.answer_view.verticalScrollBar().setValue(0)
+            return
+        self.answer_view.scrollToAnchor(anchor)
+
+    def _submit_quick_followup(self, prompt_text: str) -> None:
+        active_sess = self._get_active_session() if self._get_active_session else None
+        if active_sess is not None and not active_sess.turns:
+            self.set_status("Paste or solve a DSA problem first, then click Quick Ask!")
+            return
+        self._on_submit_text(prompt_text)
+
+    def _toggle_input_panel(self) -> None:
+        if self._collapsed:
+            self._toggle_collapse()
+        self._input_open = not self._input_open
+        saved_pos = self.pos()
+        self._init_window_flags(allow_keyboard_focus=self._input_open)
+        self.input_panel.setVisible(self._input_open)
+        self.move(saved_pos)
+        self.show()
+        self._recompute_height()
+
+        if self._input_open:
+            if USER32 is not None:
+                USER32.SetForegroundWindow(int(self.winId()))
+            self.activateWindow()
+            self.prompt_box.setFocus()
+
+    def _paste_clipboard_into_box(self) -> None:
+        clip_text = (QApplication.clipboard().text() or "").strip()
+        if clip_text:
+            self.prompt_box.setPlainText(clip_text)
+            self.prompt_box.setFocus()
+
+    def _submit_typed_prompt(self) -> None:
+        text = self.prompt_box.toPlainText().strip()
+        if not text:
+            return
+        self.prompt_box.clear()
+        if self._input_open:
+            self._toggle_input_panel()
+        self._on_submit_text(text)
+
+    def _toggle_collapse(self) -> None:
+        self._collapsed = not self._collapsed
+        if self._collapsed and self._input_open:
+            self._input_open = False
+            self.input_panel.setVisible(False)
+            saved_pos = self.pos()
+            self._init_window_flags(allow_keyboard_focus=False)
+            self.move(saved_pos)
+            self.show()
+
+        is_dsa = self._ui_mode == "dsa"
+        self.chat_bar_frame.setVisible(not self._collapsed)
+        self.dsa_toolbar_frame.setVisible((not self._collapsed) and is_dsa)
+        self.jump_bar_frame.setVisible((not self._collapsed) and is_dsa)
+        self.interview_subbar.setVisible((not self._collapsed) and (not is_dsa))
+        self.answer_view.setVisible(not self._collapsed)
+        self.footer_label.setVisible(not self._collapsed)
+        self.resize_grip_label.setVisible(not self._collapsed)
+        self.collapse_btn.setText("+" if self._collapsed else "—")
+        self._recompute_height()
+
+    def _toggle_ghost_mode(self) -> None:
+        self._ghost_clickthrough = not self._ghost_clickthrough
+        self.apply_win32_stealth()
+
+    def _handle_hotkey_id(self, hk_id: int) -> None:
+        if hk_id == HOTKEY_LISTEN_OR_ANSWER:
+            if self._hidden_by_user:
+                self._toggle_visibility()
+            if self._collapsed:
+                self._toggle_collapse()
+            self._on_primary_action()
+        elif hk_id == HOTKEY_CLIPBOARD_SOLVE:
+            self._solve_from_clipboard()
+        elif hk_id == HOTKEY_NEW_CHAT:
+            if self._hidden_by_user:
+                self._toggle_visibility()
+            self._handle_new_chat_click()
+        elif hk_id == HOTKEY_TOGGLE_DSA_MODE:
+            if self._hidden_by_user:
+                self._toggle_visibility()
+            next_mode = "interview" if self._ui_mode == "dsa" else "dsa"
+            self.set_ui_mode(next_mode, notify=True)
+        elif hk_id == HOTKEY_TOGGLE_HIDE:
+            self._toggle_visibility()
+        elif hk_id == HOTKEY_SCROLL_UP:
+            sb = self.answer_view.verticalScrollBar()
+            sb.setValue(max(0, sb.value() - 75))
+        elif hk_id == HOTKEY_SCROLL_DOWN:
+            sb = self.answer_view.verticalScrollBar()
+            sb.setValue(min(sb.maximum(), sb.value() + 75))
+        elif hk_id == HOTKEY_OPACITY_DOWN:
+            self._user_opacity = max(0.35, round(self._user_opacity - 0.1, 2))
+            if not self._hidden_by_user:
+                self.setWindowOpacity(self._user_opacity)
+        elif hk_id == HOTKEY_OPACITY_UP:
+            self._user_opacity = min(1.0, round(self._user_opacity + 0.1, 2))
+            if not self._hidden_by_user:
+                self.setWindowOpacity(self._user_opacity)
+        elif hk_id == HOTKEY_TOGGLE_GHOST:
+            self._toggle_ghost_mode()
+        elif hk_id in {HOTKEY_QUIT_CTRL, HOTKEY_QUIT_ALT}:
+            self._quit_immediately()
+
+    def _toggle_visibility(self) -> None:
+        self._hidden_by_user = not self._hidden_by_user
+        self.setWindowOpacity(0.0 if self._hidden_by_user else self._user_opacity)
+
+    # ---- Recording State & Streaming Viewport Slots ----
+
+    def _refresh_recording_timer(self) -> None:
+        if not self._is_recording_manual:
+            self._rec_timer.stop()
+            return
+        secs = int(self._get_record_seconds()) if self._get_record_seconds else 0
+        self.listen_btn.setText(f"⏹ Stop & Answer ({secs:02d}s)")
+        self._refresh_stealth_badge()
+
+    def set_recording_state(self, recording: bool) -> None:
+        self._is_recording_manual = recording
+        btn_base = (
+            "QPushButton { padding:4px 9px; border-radius:6px; border:1px solid rgba(148,163,184,85); }"
+            "QPushButton:hover { border:1px solid #ffffff; }"
+        )
+        self.cancel_rec_btn.setVisible(recording)
+        if recording:
+            self.listen_btn.setText("⏹ Stop & Answer (00s)")
+            self.listen_btn.setStyleSheet(
+                btn_base + "QPushButton { background:rgba(220,38,38,235); color:#ffffff; }"
+            )
+            self._rec_timer.start()
+        else:
+            self._rec_timer.stop()
+            self._update_listen_button_for_mode()
+        self._refresh_stealth_badge()
+
+    def _update_listen_button_for_mode(self) -> None:
+        btn_base = (
+            "QPushButton { padding:4px 9px; border-radius:6px; border:1px solid rgba(148,163,184,75); }"
+            "QPushButton:hover { border:1px solid #38bdf8; }"
+        )
+        if self._auto_enabled:
+            self.listen_btn.setText("⚡ Answer Now")
+            self.listen_btn.setStyleSheet(
+                btn_base + "QPushButton { background:rgba(14,116,144,210); color:#e0f2fe; }"
+            )
+        else:
+            self.listen_btn.setText("🎙 Listen")
+            self.listen_btn.setStyleSheet(
+                btn_base + "QPushButton { background:rgba(5,150,105,225); color:#ecfdf5; }"
+            )
+
+    def set_status(self, text: str) -> None:
+        self.status_label.setText(text)
+
+    def set_speaking_indicator(self, is_speaking: bool, rms: float) -> None:
+        if self._is_recording_manual:
+            return
+        if is_speaking and self._auto_enabled:
+            self.stealth_badge.setText("● HEARING QUESTION...")
+            self.stealth_badge.setStyleSheet(
+                "color:#fde047; background:rgba(113,63,18,215); padding:3px 8px; border-radius:8px;"
+            )
+        else:
+            self._refresh_stealth_badge()
+
+    def set_auto_mode(self, enabled: bool) -> None:
+        self._auto_enabled = enabled
+        btn_base = (
+            "QPushButton { padding:4px 9px; border-radius:6px; border:1px solid rgba(148,163,184,75); }"
+            "QPushButton:hover { border:1px solid #38bdf8; }"
+        )
+        if enabled:
+            self.mode_btn.setText("AUTO: ON")
+            self.mode_btn.setStyleSheet(
+                btn_base + "QPushButton { background:rgba(3,105,161,195); color:#bae6fd; }"
+            )
+        else:
+            self.mode_btn.setText("MANUAL")
+            self.mode_btn.setStyleSheet(
+                btn_base + "QPushButton { background:rgba(154,52,18,195); color:#fed7aa; }"
+            )
+        if not self._is_recording_manual:
+            self._update_listen_button_for_mode()
+
+    def set_track_badge(self, track: str) -> None:
+        self.track_btn.setText(f"Role: {track}")
+
+    def set_question(self, q: str) -> None:
+        preview = q.strip().replace("\n", " ")
+        if len(preview) > 175:
+            preview = preview[:172] + "..."
+        self.question_label.setText(f"Q: {preview}")
+
+    def _flush_viewport_render(self) -> None:
+        sb = self.answer_view.verticalScrollBar()
+        saved_scroll = sb.value()
+
+        active_sess = self._get_active_session() if self._get_active_session else None
+        if active_sess is not None:
+            rendered = render_session_html(
+                active_sess,
+                ui_mode=self._ui_mode,
+                selected_lang=self._selected_lang,
+                selected_approach=self._selected_approach,
+                explain_style=self._explain_style,
+                font_size_px=self._font_size_px,
+                streaming_placeholder=self._is_streaming,
+            )
+        elif self._raw_answer:
+            rendered = markdown_to_hud_html(self._raw_answer, font_size_px=self._font_size_px)
+        else:
+            rendered = render_session_html(
+                None,
+                ui_mode=self._ui_mode,
+                selected_lang=self._selected_lang,
+                selected_approach=self._selected_approach,
+                explain_style=self._explain_style,
+                font_size_px=self._font_size_px,
+            )
+
+        self.answer_view.setHtml(rendered)
+        sb.setValue(saved_scroll)
+
+    def begin_answer(self, header_note: str = "") -> None:
+        self._raw_answer = ""
+        self._is_streaming = True
+        if header_note:
+            self.status_label.setText(header_note)
+        self.refresh_sessions_bar()
+        active_sess = self._get_active_session() if self._get_active_session else None
+        if active_sess and len(active_sess.turns) > 1:
+            self.answer_view.scrollToAnchor("turn-latest")
+        else:
+            self.answer_view.verticalScrollBar().setValue(0)
+
+    def append_answer_delta(self, delta: str) -> None:
+        self._raw_answer += delta
+        if not self._render_timer.isActive():
+            self._render_timer.start()
+
+    def finish_answer(self) -> None:
+        self._is_streaming = False
+        if self._render_timer.isActive():
+            self._render_timer.stop()
+        self._flush_viewport_render()
+
+    def show_error_or_setup(self, msg: str) -> None:
+        self._is_streaming = False
+        self._raw_answer = msg
+        active_sess = self._get_active_session() if self._get_active_session else None
+        if active_sess is None or not active_sess.turns:
+            self.answer_view.setHtml(markdown_to_hud_html(msg, font_size_px=self._font_size_px))
+        else:
+            self._flush_viewport_render()

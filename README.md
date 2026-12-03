@@ -1,0 +1,49 @@
+# Stealth DSA Solver & Meeting AI Copilot (100% Screen-Share Invisible)
+
+Real-time **DSA / LeetCode Master Panel + Live Interview Copilot** for **Google Meet, Zoom, Microsoft Teams, HackerRank, LeetCode, and Online Assessments** on Windows 10/11.
+
+### Key Capabilities
+- **🧩 Dedicated User-Friendly DSA & LeetCode Panel (`Ctrl+Shift+D`):**
+  - **1-Click Language Picker:** Choose **`C++`**, **`Python`**, **`Java`**, **`JavaScript`**, **`TypeScript`**, or **`Go`** anytime — plus **`🔄 In <Lang>`** to re-solve the active problem in another language instantaneously!
+  - **Complete 5-Part DSA Breakdown:** Every solution explains:
+    1. **🎯 Intuition & Optimal Approach** (Pattern identification + Brute Force vs Optimal comparison)
+    2. **🪜 Step-by-Step Algorithm** (Numbered, crystal-clear logic breakdown)
+    3. **💻 Optimal LeetCode-Ready Code** (Syntax-highlighted in your chosen language + 1-click **`📋 Copy Code`**)
+    4. **🔍 Step-by-Step Dry Run** (Concrete iteration-by-iteration variable trace)
+    5. **⏱️ Exact Time & Space Complexity + Edge Cases**
+  - **Google + Official LeetCode Grounding:** Automatically identifies LeetCode problems (even from nameless OA descriptions!), fetches verified optimal approaches & complexities, and combines live Google/Web search with 120B/550B AI models.
+  - **English / Hinglish Comfort Toggle (`🗣 English` ↔ `🗣 Hinglish`):** Understand tricky DP, Graph, or Monotonic Stack intuition in seconds!
+- **💬 Multi-Chat Sessions (`＋ New Chat` / `Ctrl+Shift+N`):**
+  - Open unlimited clean chats (`Chat 1`, `Chat 2`, `Chat 3`...) for each new LeetCode question while keeping earlier problems saved in clickable tabs above!
+  - Ask multi-turn follow-ups inside any chat (*"Optimize space to O(1)"*, *"Deeper Dry Run"*, *"What to Speak"*).
+- **100% Invisible on Full Screen Share:** Uses Windows native `SetWindowDisplayAffinity(WDA_EXCLUDEFROMCAPTURE)` + `WS_EX_TOOLWINDOW` — completely invisible in Google Meet / Zoom / Teams / OBS **Entire Screen** share, hidden from Taskbar & `Alt+Tab`.
+- **Interviewer Voice Only (Zero Mic Access):** Listens strictly to Windows Speaker/Earphone output (`WASAPI Loopback`).
+
+---
+
+## 1. How to Run
+
+**From WSL Terminal:**
+```bash
+cd ~/projects/"Presnal Projects"/stealth-meeting-ai
+./start.sh
+```
+
+**Or directly on Windows:**
+Double-click `start.bat` (or run `.\start.bat` in PowerShell).
+
+---
+
+## 2. Panel Controls & Global Shortcuts
+
+| Shortcut | Action |
+| :--- | :--- |
+| **`Ctrl + Shift + V`** | **Solve Copied DSA / LeetCode Problem** (`Ctrl+C` problem text first, then `Ctrl+Shift+V`) |
+| **`Ctrl + Shift + N`** | **＋ Open New Chat Tab** (fresh context for next question) |
+| **`Ctrl + Shift + D`** | **Switch between `🧩 DSA Panel` and `🎙 Interview` HUD** |
+| **`Ctrl + Shift + Space`** | **Start Listening** → press again to **Stop & Answer** *(or Answer Now in AUTO mode)* |
+| **`Ctrl + Shift + H`** | **Hide / Show Panel** instantly |
+| **`Ctrl + Shift + ↑` / `↓`** | **Scroll Answer** Up / Down |
+| **`Ctrl + Shift + ←` / `→`** | **Decrease / Increase Opacity** |
+| **`Ctrl + Shift + G`** | **Toggle Ghost Click-Through Lock** |
+| **`Ctrl + Shift + Q`** *(or **`Alt + Q`**)* | **Close & Quit** immediately |
