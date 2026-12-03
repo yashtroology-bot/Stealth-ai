@@ -5,6 +5,8 @@ import os
 import sys
 from pathlib import Path
 
+os.environ.setdefault("OPENBLAS_NUM_THREADS", "1")
+
 # Crucial for pythonw.exe: prevent crashes when libraries write to stdout/stderr
 if sys.stdout is None:
     sys.stdout = open(os.devnull, "w", encoding="utf-8")
