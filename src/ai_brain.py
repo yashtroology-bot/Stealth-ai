@@ -188,6 +188,7 @@ class OpenRouterBrain:
         )
         self.dsa_approach: str = "Optimal (Best)"
         self.explain_style: str = "English"
+        self.custom_user_context: str = ""
 
         self._http = httpx.Client(timeout=httpx.Timeout(45.0, connect=6.0))
         self._discovered_free: list[str] | None = None
@@ -490,6 +491,11 @@ class OpenRouterBrain:
                 messages.append({"role": "assistant", "content": trimmed_a})
 
         user_parts: list[str] = []
+        if self.custom_user_context.strip():
+            user_parts.append(
+                f"[User's Custom Context / Special Instructions — PRIORITIZE & FOLLOW STRICTLY]:\n"
+                f"{self.custom_user_context.strip()}"
+            )
         if earlier_context and effective_mode == "spoken" and not chat_history:
             user_parts.append(f"[Earlier Spoken Interview Context]:\n{earlier_context}")
         if search_context:

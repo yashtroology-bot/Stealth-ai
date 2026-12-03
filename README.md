@@ -13,6 +13,10 @@ Real-time **DSA / LeetCode Master Panel + Live Interview Copilot** for **Google 
     5. **⏱️ Exact Time & Space Complexity + Edge Cases**
   - **Google + Official LeetCode Grounding:** Automatically identifies LeetCode problems (even from nameless OA descriptions!), fetches verified optimal approaches & complexities, and combines live Google/Web search with 120B/550B AI models.
   - **English / Hinglish Comfort Toggle (`🗣 English` ↔ `🗣 Hinglish`):** Understand tricky DP, Graph, or Monotonic Stack intuition in seconds!
+- **💬 Always-Visible Bottom Chat & Custom Context Bar (`Ctrl+Shift+I`):**
+  - **Click & Type Anytime:** Click right inside the bottom input box (or press **`Ctrl+Shift+I`**) to type questions, cross-questions, or your own extra instructions (`Enter` to Send, `Shift+Enter` for newline).
+  - **`📌 Pin Context`:** Add your own background context (e.g., *your resume/project stack, company name, or coding rules like "include `int main()`" / "no recursion"*) — stays pinned across all Voice, Clipboard, and Chat answers until cleared!
+  - **`📋 + Clip`:** Type a quick note/constraint in the box and click **`📋 + Clip`** to solve your copied clipboard problem together with your custom note in 1 click!
 - **💬 Multi-Chat Sessions (`＋ New Chat` / `Ctrl+Shift+N`):**
   - Open unlimited clean chats (`Chat 1`, `Chat 2`, `Chat 3`...) for each new LeetCode question while keeping earlier problems saved in clickable tabs above!
   - Ask multi-turn follow-ups inside any chat (*"Optimize space to O(1)"*, *"Deeper Dry Run"*, *"What to Speak"*).
@@ -39,6 +43,7 @@ Double-click `start.bat` (or run `.\start.bat` in PowerShell).
 | Shortcut | Action |
 | :--- | :--- |
 | **`Ctrl + Shift + V`** | **Solve Copied DSA / LeetCode Problem** (`Ctrl+C` problem text first, then `Ctrl+Shift+V`) |
+| **`Ctrl + Shift + I`** | **Focus Bottom Input Box** to type your own context, question, or follow-up |
 | **`Ctrl + Shift + N`** | **＋ Open New Chat Tab** (fresh context for next question) |
 | **`Ctrl + Shift + D`** | **Switch between `🧩 DSA Panel` and `🎙 Interview` HUD** |
 | **`Ctrl + Shift + Space`** | **Start Listening** → press again to **Stop & Answer** *(or Answer Now in AUTO mode)* |

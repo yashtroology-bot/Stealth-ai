@@ -49,6 +49,7 @@ VK_RIGHT = 0x27
 VK_D = 0x44
 VK_G = 0x47
 VK_H = 0x48
+VK_I = 0x49
 VK_N = 0x4E
 VK_Q = 0x51
 VK_V = 0x56
@@ -65,6 +66,7 @@ HOTKEY_QUIT_ALT = 109
 HOTKEY_CLIPBOARD_SOLVE = 110
 HOTKEY_NEW_CHAT = 111
 HOTKEY_TOGGLE_DSA_MODE = 112
+HOTKEY_FOCUS_INPUT = 113
 
 
 def _setup_win32_apis():
@@ -150,6 +152,7 @@ class GlobalHotkeyThread(QObject):
             (HOTKEY_CLIPBOARD_SOLVE, MOD_CONTROL | MOD_SHIFT | MOD_NOREPEAT, VK_V),
             (HOTKEY_NEW_CHAT, MOD_CONTROL | MOD_SHIFT | MOD_NOREPEAT, VK_N),
             (HOTKEY_TOGGLE_DSA_MODE, MOD_CONTROL | MOD_SHIFT | MOD_NOREPEAT, VK_D),
+            (HOTKEY_FOCUS_INPUT, MOD_CONTROL | MOD_SHIFT | MOD_NOREPEAT, VK_I),
             (HOTKEY_TOGGLE_HIDE, MOD_CONTROL | MOD_SHIFT | MOD_NOREPEAT, VK_H),
             (HOTKEY_SCROLL_UP, MOD_CONTROL | MOD_SHIFT | MOD_NOREPEAT, VK_UP),
             (HOTKEY_SCROLL_DOWN, MOD_CONTROL | MOD_SHIFT | MOD_NOREPEAT, VK_DOWN),
@@ -191,17 +194,34 @@ class UiBridge(QObject):
 
 
 class PromptTextBox(QPlainTextEdit):
-    """Supports Ctrl+Enter to submit pasted DSA problems or follow-up questions."""
+    """
+    User-friendly click-to-type input box:
+      - Clicking anywhere inside automatically activates typing focus on the stealth window
+      - `Enter` or `Ctrl+Enter` submits (`Shift+Enter` inserts a newline!)
+      - `Escape` releases typing focus back to non-activating stealth mode
+    """
 
     submitted = pyqtSignal()
+    clicked_to_focus = pyqtSignal()
+    escaped_focus = pyqtSignal()
+
+    def mousePressEvent(self, event: QMouseEvent) -> None:
+        if event.button() == Qt.MouseButton.LeftButton:
+            self.clicked_to_focus.emit()
+        super().mousePressEvent(event)
 
     def keyPressEvent(self, event: QKeyEvent) -> None:
-        if event.key() in {Qt.Key.Key_Return, Qt.Key.Key_Enter} and (
-            event.modifiers() & Qt.KeyboardModifier.ControlModifier
-        ):
-            self.submitted.emit()
+        if event.key() == Qt.Key.Key_Escape:
+            self.escaped_focus.emit()
             event.accept()
             return
+        if event.key() in {Qt.Key.Key_Return, Qt.Key.Key_Enter}:
+            mods = event.modifiers()
+            # Shift+Enter -> insert newline; plain Enter or Ctrl+Enter -> Send!
+            if not (mods & Qt.KeyboardModifier.ShiftModifier):
+                self.submitted.emit()
+                event.accept()
+                return
         super().keyPressEvent(event)
 
 
@@ -492,17 +512,17 @@ class StealthOverlayWindow(QWidget):
     """
 
     DSA_DEFAULT_WIDTH = 980
-    DSA_DEFAULT_HEIGHT = 650
+    DSA_DEFAULT_HEIGHT = 680
     DSA_WIDE_WIDTH = 1140
-    DSA_WIDE_HEIGHT = 760
+    DSA_WIDE_HEIGHT = 780
 
     INTERVIEW_WIDTH = 910
-    INTERVIEW_HEIGHT = 400
+    INTERVIEW_HEIGHT = 460
 
-    INPUT_EXTRA_HEIGHT = 118
+    INPUT_EXTRA_HEIGHT = 54
     COLLAPSED_HEIGHT = 46
     MIN_PANEL_WIDTH = 740
-    MIN_PANEL_HEIGHT = 320
+    MIN_PANEL_HEIGHT = 360
 
     def __init__(
         self,
@@ -522,6 +542,8 @@ class StealthOverlayWindow(QWidget):
         on_resolve_in_language: Callable[[str], None] | None = None,
         on_change_approach: Callable[[str], None] | None = None,
         on_change_explain_style: Callable[[str], None] | None = None,
+        on_change_custom_context: Callable[[str], None] | None = None,
+        on_set_custom_context: Callable[[str], None] | None = None,
         on_copy_code: Callable[[], tuple[str, str]] | None = None,
         get_active_session: Callable[[], ChatSession | None] | None = None,
         get_sessions_summary: Callable[[], list[dict[str, object]]] | None = None,
@@ -531,6 +553,7 @@ class StealthOverlayWindow(QWidget):
         initial_ui_mode: str = "dsa",
         initial_language: str = "C++",
         initial_explain_style: str = "English",
+        initial_custom_context: str = "",
     ) -> None:
         super().__init__(None)
         self._on_primary_action = on_primary_action
@@ -549,6 +572,9 @@ class StealthOverlayWindow(QWidget):
         self._on_resolve_in_language = on_resolve_in_language or (lambda _l: None)
         self._on_change_approach = on_change_approach or (lambda _a: None)
         self._on_change_explain_style = on_change_explain_style or (lambda _s: None)
+        self._on_change_custom_context = (
+            on_set_custom_context or on_change_custom_context or (lambda _c: None)
+        )
         self._on_copy_code = on_copy_code
         self._get_active_session = get_active_session
         self._get_sessions_summary = get_sessions_summary
@@ -567,7 +593,9 @@ class StealthOverlayWindow(QWidget):
         self._custom_size: QSize | None = None
         self._hidden_by_user = False
         self._collapsed = False
-        self._input_open = False
+        self._input_open = False  # True while keyboard typing focus is active
+        self._input_tall = False
+        self._pinned_context = initial_custom_context.strip()
         self._ghost_clickthrough = False
         self._stealth_verified = False
         self._auto_enabled = False
@@ -904,9 +932,9 @@ class StealthOverlayWindow(QWidget):
         dsa_bar.addStretch(1)
 
         self.input_toggle_btn = self._make_btn(
-            "⌨ Problem / Ask",
+            "⌨ Type / Context",
             btn_base + "QPushButton { background:rgba(30,58,138,225); color:#dbeafe; }",
-            "Open input box to paste a DSA problem, starter code, or type a follow-up question",
+            "Focus bottom input box to type your own context, question, or problem (Ctrl+Shift+I)",
         )
         self.input_toggle_btn.clicked.connect(self._toggle_input_panel)
         dsa_bar.addWidget(self.input_toggle_btn)
@@ -952,63 +980,7 @@ class StealthOverlayWindow(QWidget):
         card_layout.addWidget(self.interview_subbar)
 
         # ====================================================================
-        # ROW 4: Collapsible Multi-Line DSA Problem / Follow-Up Composer
-        # ====================================================================
-        self.input_panel = QFrame(self.card)
-        self.input_panel.setVisible(False)
-        self.input_panel.setStyleSheet(
-            "QFrame { background:rgba(15,23,42,235); border:1px solid rgba(56,189,248,125); border-radius:8px; }"
-        )
-        ip_layout = QHBoxLayout(self.input_panel)
-        ip_layout.setContentsMargins(8, 6, 8, 6)
-        ip_layout.setSpacing(6)
-
-        self.prompt_box = PromptTextBox(self.input_panel)
-        self.prompt_box.setPlaceholderText(
-            "Paste full LeetCode / DSA problem + starter signature (Ctrl+V), or ask a follow-up "
-            "(e.g., 'Optimize space to O(1)', 'Dry run with nums=[2,7,11,15]')... Press Ctrl+Enter to Solve!"
-        )
-        self.prompt_box.setFixedHeight(96)
-        self.prompt_box.setStyleSheet(
-            "QPlainTextEdit { background:#020617; color:#f8fafc; border:1px solid #334155; "
-            "border-radius:6px; padding:6px 8px; font-family:Consolas,'Segoe UI',monospace; font-size:12px; }"
-        )
-        self.prompt_box.submitted.connect(self._submit_typed_prompt)
-
-        side_btns = QVBoxLayout()
-        side_btns.setSpacing(4)
-        paste_into_btn = self._make_btn(
-            "📋 Paste Clip",
-            btn_base + "QPushButton { background:rgba(51,65,85,225); color:#e2e8f0; }",
-            "Paste clipboard text into editor",
-        )
-        paste_into_btn.clicked.connect(self._paste_clipboard_into_box)
-
-        clear_box_btn = self._make_btn(
-            "🧹 Clear Box",
-            btn_base + "QPushButton { background:rgba(30,41,59,215); color:#94a3b8; }",
-            "Clear input text box",
-        )
-        clear_box_btn.clicked.connect(self.prompt_box.clear)
-
-        ask_now_btn = self._make_btn(
-            "🚀 Solve ↵",
-            "QPushButton { background:rgba(2,132,199,240); color:#ffffff; padding:5px 10px; "
-            "border-radius:6px; border:1px solid rgba(125,211,252,150); }"
-            "QPushButton:hover { background:rgba(3,105,161,255); }",
-            "Solve with Step-by-Step + Code + Dry Run + Complexity (Ctrl+Enter)",
-        )
-        ask_now_btn.clicked.connect(self._submit_typed_prompt)
-
-        side_btns.addWidget(paste_into_btn)
-        side_btns.addWidget(clear_box_btn)
-        side_btns.addWidget(ask_now_btn)
-        ip_layout.addWidget(self.prompt_box, stretch=1)
-        ip_layout.addLayout(side_btns)
-        card_layout.addWidget(self.input_panel)
-
-        # ====================================================================
-        # ROW 5: Quick Section Jumpers & 1-Click Smart Follow-Up Chips (DSA Mode)
+        # ROW 4: Quick Section Jumpers & 1-Click Smart Follow-Up Chips (DSA Mode)
         # ====================================================================
         self.jump_bar_frame = QFrame(self.card)
         self.jump_bar_frame.setStyleSheet("QFrame { background:transparent; border:none; }")
@@ -1102,6 +1074,133 @@ class StealthOverlayWindow(QWidget):
         card_layout.addWidget(self.answer_view, stretch=1)
 
         # ====================================================================
+        # ROW 6B: Active Pinned Custom Context Banner (Visible when user pins context)
+        # ====================================================================
+        self.pinned_context_frame = QFrame(self.card)
+        self.pinned_context_frame.setVisible(False)
+        self.pinned_context_frame.setStyleSheet(
+            "QFrame { background:rgba(67,20,7,210); border:1px solid rgba(251,146,60,140); border-radius:7px; }"
+        )
+        pc_layout = QHBoxLayout(self.pinned_context_frame)
+        pc_layout.setContentsMargins(8, 3, 6, 3)
+        pc_layout.setSpacing(6)
+
+        self.pinned_context_label = QLabel("")
+        self.pinned_context_label.setFont(QFont("Segoe UI", 8, QFont.Weight.DemiBold))
+        self.pinned_context_label.setStyleSheet("color:#fed7aa; border:none; background:transparent;")
+
+        edit_ctx_btn = self._make_btn(
+            "✎ Edit",
+            "QPushButton { background:rgba(124,45,18,210); color:#ffedd5; padding:2px 7px; "
+            "border-radius:5px; border:1px solid rgba(251,146,60,110); }",
+            "Edit your pinned custom context in the input box below",
+        )
+        edit_ctx_btn.clicked.connect(self._edit_pinned_context)
+
+        clear_ctx_btn = self._make_btn(
+            "✕",
+            "QPushButton { background:rgba(127,29,29,210); color:#fecaca; padding:2px 6px; "
+            "border-radius:5px; border:none; }",
+            "Clear pinned custom context",
+        )
+        clear_ctx_btn.clicked.connect(self._clear_pinned_context)
+
+        pc_layout.addWidget(self.pinned_context_label, stretch=1)
+        pc_layout.addWidget(edit_ctx_btn)
+        pc_layout.addWidget(clear_ctx_btn)
+        card_layout.addWidget(self.pinned_context_frame)
+        if self._pinned_context:
+            preview = self._pinned_context.replace("\n", " ")[:92]
+            self.pinned_context_label.setText(f"📌 My Context: {preview}")
+            self.pinned_context_frame.setVisible(True)
+
+        # ====================================================================
+        # ROW 6C: Always-Visible Bottom Chat & Custom Context Input Bar
+        # ====================================================================
+        self.input_panel = QFrame(self.card)
+        self.input_panel.setVisible(True)
+        self.input_panel.setStyleSheet(
+            "QFrame { background:rgba(15,23,42,235); border:1px solid rgba(56,189,248,110); border-radius:8px; }"
+        )
+        ip_layout = QHBoxLayout(self.input_panel)
+        ip_layout.setContentsMargins(8, 5, 8, 5)
+        ip_layout.setSpacing(6)
+
+        self.prompt_box = PromptTextBox(self.input_panel)
+        self.prompt_box.setPlaceholderText(
+            "💬 Click here (or Ctrl+Shift+I) to type your own context, cross-question, or paste a problem... "
+            "(Enter = Ask • Shift+Enter = New Line • 📌 Pin = Save Context)"
+        )
+        self.prompt_box.setFixedHeight(58)
+        self.prompt_box.setStyleSheet(
+            "QPlainTextEdit { background:#020617; color:#f8fafc; border:1px solid #334155; "
+            "border-radius:6px; padding:5px 8px; font-family:Consolas,'Segoe UI',monospace; font-size:12px; }"
+        )
+        self.prompt_box.clicked_to_focus.connect(self._activate_typing_focus)
+        self.prompt_box.submitted.connect(self._submit_typed_prompt)
+        self.prompt_box.escaped_focus.connect(self._release_typing_focus)
+
+        right_controls = QVBoxLayout()
+        right_controls.setSpacing(4)
+
+        top_action_row = QHBoxLayout()
+        top_action_row.setSpacing(4)
+
+        ask_now_btn = self._make_btn(
+            "🚀 Send / Ask ↵",
+            "QPushButton { background:rgba(2,132,199,240); color:#ffffff; padding:4px 10px; "
+            "border-radius:6px; border:1px solid rgba(125,211,252,150); }"
+            "QPushButton:hover { background:rgba(3,105,161,255); }",
+            "Send typed question, cross-question, or instruction to AI (Enter / Ctrl+Enter)",
+        )
+        ask_now_btn.clicked.connect(self._submit_typed_prompt)
+
+        send_with_clip_btn = self._make_btn(
+            "📋 + Clip",
+            btn_base + "QPushButton { background:rgba(109,40,217,215); color:#f5f3ff; }",
+            "Combine your typed context/instruction WITH your current Clipboard (Ctrl+C) and solve!",
+        )
+        send_with_clip_btn.clicked.connect(self._submit_typed_with_clipboard)
+
+        top_action_row.addWidget(ask_now_btn)
+        top_action_row.addWidget(send_with_clip_btn)
+
+        bottom_action_row = QHBoxLayout()
+        bottom_action_row.setSpacing(4)
+
+        pin_ctx_btn = self._make_btn(
+            "📌 Pin Context",
+            btn_base + "QPushButton { background:rgba(154,52,18,215); color:#ffedd5; }",
+            "Save typed text as persistent background context (project details, resume, coding rules) for ALL answers!",
+        )
+        pin_ctx_btn.clicked.connect(self._pin_typed_context)
+
+        paste_into_btn = self._make_btn(
+            "Paste",
+            btn_base + "QPushButton { background:rgba(51,65,85,220); color:#e2e8f0; padding:3px 7px; }",
+            "Paste clipboard into text box",
+        )
+        paste_into_btn.clicked.connect(self._paste_clipboard_into_box)
+
+        self.tall_box_btn = self._make_btn(
+            "↕",
+            btn_base + "QPushButton { background:rgba(30,41,59,215); color:#94a3b8; padding:3px 6px; }",
+            "Expand / compact input box height for long problems",
+        )
+        self.tall_box_btn.clicked.connect(self._toggle_input_box_height)
+
+        bottom_action_row.addWidget(pin_ctx_btn)
+        bottom_action_row.addWidget(paste_into_btn)
+        bottom_action_row.addWidget(self.tall_box_btn)
+
+        right_controls.addLayout(top_action_row)
+        right_controls.addLayout(bottom_action_row)
+
+        ip_layout.addWidget(self.prompt_box, stretch=1)
+        ip_layout.addLayout(right_controls)
+        card_layout.addWidget(self.input_panel)
+
+        # ====================================================================
         # ROW 7: Footer Shortcut Strip + Drag-Resize Grip (`◢`)
         # ====================================================================
         footer_row = QHBoxLayout()
@@ -1109,8 +1208,8 @@ class StealthOverlayWindow(QWidget):
         footer_row.setSpacing(6)
 
         footer_text = (
-            "Ctrl+Shift+V: Solve Copied Problem  |  Ctrl+Shift+N: New Chat  |  Ctrl+Shift+D: DSA/Interview Mode  |  "
-            "Ctrl+Shift+Space: Listen/Stop  |  Ctrl+Shift+H: Hide  |  Ctrl+Shift+Q: Quit"
+            "Ctrl+Shift+I: Type/Add Context  |  Ctrl+Shift+V: Solve Clip  |  Ctrl+Shift+N: New Chat  |  "
+            "Ctrl+Shift+D: DSA/Interview  |  Ctrl+Shift+Space: Listen/Stop  |  Ctrl+Shift+Q: Quit"
         )
         if self._companion_url:
             footer_text += f"  |  Phone: {self._companion_url}"
@@ -1133,6 +1232,12 @@ class StealthOverlayWindow(QWidget):
 
         self._refresh_mode_buttons_style()
         self._refresh_language_buttons_style()
+        if self._pinned_context:
+            preview = self._pinned_context.replace("\n", " ")
+            if len(preview) > 95:
+                preview = preview[:92] + "..."
+            self.pinned_context_label.setText(f"📌 My Context: {preview}")
+            self.pinned_context_frame.setVisible(True)
         self.refresh_sessions_bar()
         self._flush_viewport_render()
 
@@ -1159,7 +1264,7 @@ class StealthOverlayWindow(QWidget):
             base_w = self.DSA_DEFAULT_WIDTH if self._wide_expanded else self.INTERVIEW_WIDTH
             base_h = (self.INTERVIEW_HEIGHT + 150) if self._wide_expanded else self.INTERVIEW_HEIGHT
 
-        if self._input_open:
+        if self._input_tall:
             base_h += self.INPUT_EXTRA_HEIGHT
 
         return min(max(self.MIN_PANEL_WIDTH, base_w), max_w), min(max(self.MIN_PANEL_HEIGHT, base_h), max_h)
@@ -1188,6 +1293,8 @@ class StealthOverlayWindow(QWidget):
             self.interview_subbar.setVisible(not is_dsa)
             self.track_btn.setVisible(not is_dsa)
             self.answer_view.setVisible(True)
+            self.pinned_context_frame.setVisible(bool(self._pinned_context))
+            self.input_panel.setVisible(True)
             self.footer_label.setVisible(True)
             self.resize_grip_label.setVisible(True)
 
@@ -1392,9 +1499,8 @@ class StealthOverlayWindow(QWidget):
             )
             if hasattr(self, "prompt_box"):
                 self.prompt_box.setPlaceholderText(
-                    f"🔗 Cross-Question Reference ACTIVE ({ref_title})! Ask any follow-up "
-                    "('Why is while loop O(n)?', 'What if duplicates?', 'Solve using Stack instead') "
-                    "or click [＋ New Chat] for a separate problem... (Ctrl+Enter)"
+                    f"🔗 Cross-Question Reference ON ({ref_title})! Click to type follow-up / extra context "
+                    "('Why O(n)?', 'Use Stack instead', 'My project uses Redis...') — Enter to Send!"
                 )
         else:
             self.memory_badge.setText("○ Fresh Chat")
@@ -1404,8 +1510,8 @@ class StealthOverlayWindow(QWidget):
             )
             if hasattr(self, "prompt_box"):
                 self.prompt_box.setPlaceholderText(
-                    "Paste full LeetCode / DSA problem + starter signature (Ctrl+V), or type any question... "
-                    "Press Ctrl+Enter to Solve!"
+                    "💬 Click here (or Ctrl+Shift+I) to type your own context, question, or paste a problem... "
+                    "(Enter = Ask • Shift+Enter = New Line • 📌 Pin = Save Context)"
                 )
 
     def set_problem_badge(self, badge: str) -> None:
@@ -1429,7 +1535,7 @@ class StealthOverlayWindow(QWidget):
             ):
                 self._resizing = True
                 self._resize_start_global = event.globalPosition().toPoint()
-                base_h = self.height() - (self.INPUT_EXTRA_HEIGHT if self._input_open else 0)
+                base_h = self.height() - (self.INPUT_EXTRA_HEIGHT if self._input_tall else 0)
                 self._resize_start_size = QSize(self.width(), base_h)
                 event.accept()
                 return
@@ -1573,27 +1679,64 @@ class StealthOverlayWindow(QWidget):
             return
         self._on_submit_text(prompt_text)
 
+    def _activate_typing_focus(self) -> None:
+        """Enables keyboard typing in the always-visible bottom box while keeping 100% screen-share stealth."""
+        if self._collapsed:
+            self._toggle_collapse()
+        if not self._input_open:
+            self._input_open = True
+            saved_pos = self.pos()
+            self._init_window_flags(allow_keyboard_focus=True)
+            self.move(saved_pos)
+            self.show()
+            self.apply_win32_stealth()
+        self.prompt_box.setStyleSheet(
+            "QPlainTextEdit { background:#020617; color:#f8fafc; border:1px solid #38bdf8; "
+            "border-radius:6px; padding:5px 8px; font-family:Consolas,'Segoe UI',monospace; font-size:12px; }"
+        )
+        if USER32 is not None:
+            USER32.SetForegroundWindow(int(self.winId()))
+        self.activateWindow()
+        self.prompt_box.setFocus()
+
+    def _release_typing_focus(self) -> None:
+        """Restores non-activating stealth mode while keeping the bottom input bar visible."""
+        if not self._input_open:
+            return
+        self._input_open = False
+        self.prompt_box.clearFocus()
+        self.prompt_box.setStyleSheet(
+            "QPlainTextEdit { background:#020617; color:#f8fafc; border:1px solid #334155; "
+            "border-radius:6px; padding:5px 8px; font-family:Consolas,'Segoe UI',monospace; font-size:12px; }"
+        )
+        saved_pos = self.pos()
+        self._init_window_flags(allow_keyboard_focus=False)
+        self.move(saved_pos)
+        self.show()
+        self.apply_win32_stealth()
+
     def _toggle_input_panel(self) -> None:
         if self._collapsed:
             self._toggle_collapse()
-        self._input_open = not self._input_open
-        saved_pos = self.pos()
-        self._init_window_flags(allow_keyboard_focus=self._input_open)
-        self.input_panel.setVisible(self._input_open)
-        self.move(saved_pos)
-        self.show()
-        self._recompute_height()
-
         if self._input_open:
-            if USER32 is not None:
-                USER32.SetForegroundWindow(int(self.winId()))
-            self.activateWindow()
-            self.prompt_box.setFocus()
+            self._release_typing_focus()
+        else:
+            self._activate_typing_focus()
+
+    def _toggle_input_box_height(self) -> None:
+        self._input_tall = not self._input_tall
+        self.prompt_box.setFixedHeight(112 if self._input_tall else 58)
+        self._recompute_height()
 
     def _paste_clipboard_into_box(self) -> None:
         clip_text = (QApplication.clipboard().text() or "").strip()
         if clip_text:
-            self.prompt_box.setPlainText(clip_text)
+            self._activate_typing_focus()
+            existing = self.prompt_box.toPlainText().strip()
+            if existing:
+                self.prompt_box.setPlainText(f"{existing}\n\n{clip_text}")
+            else:
+                self.prompt_box.setPlainText(clip_text)
             self.prompt_box.setFocus()
 
     def _submit_typed_prompt(self) -> None:
@@ -1601,19 +1744,58 @@ class StealthOverlayWindow(QWidget):
         if not text:
             return
         self.prompt_box.clear()
-        if self._input_open:
-            self._toggle_input_panel()
+        self._release_typing_focus()
         self._on_submit_text(text)
+
+    def _submit_typed_with_clipboard(self) -> None:
+        typed = self.prompt_box.toPlainText().strip()
+        clip_text = (QApplication.clipboard().text() or "").strip()
+        if not typed and not clip_text:
+            self.set_status("Type instructions or copy text with Ctrl+C first!")
+            return
+        self.prompt_box.clear()
+        self._release_typing_focus()
+        if typed and clip_text:
+            combined = (
+                f"[My Custom Instruction / Context]: {typed}\n\n"
+                f"[Copied Problem / Code]:\n{clip_text}"
+            )
+        else:
+            combined = typed or clip_text
+        self._on_submit_text(combined)
+
+    def _pin_typed_context(self) -> None:
+        typed = self.prompt_box.toPlainText().strip()
+        if not typed:
+            self.set_status("Type your custom context in the box first, then click [📌 Pin Context]!")
+            return
+        self._pinned_context = typed
+        self.prompt_box.clear()
+        self._release_typing_focus()
+        preview = typed.replace("\n", " ")
+        if len(preview) > 95:
+            preview = preview[:92] + "..."
+        self.pinned_context_label.setText(f"📌 My Context: {preview}")
+        self.pinned_context_frame.setVisible(not self._collapsed)
+        self._on_change_custom_context(typed)
+
+    def _edit_pinned_context(self) -> None:
+        if not self._pinned_context:
+            return
+        self._activate_typing_focus()
+        self.prompt_box.setPlainText(self._pinned_context)
+        self.prompt_box.setFocus()
+
+    def _clear_pinned_context(self) -> None:
+        self._pinned_context = ""
+        self.pinned_context_label.setText("")
+        self.pinned_context_frame.setVisible(False)
+        self._on_change_custom_context("")
 
     def _toggle_collapse(self) -> None:
         self._collapsed = not self._collapsed
         if self._collapsed and self._input_open:
-            self._input_open = False
-            self.input_panel.setVisible(False)
-            saved_pos = self.pos()
-            self._init_window_flags(allow_keyboard_focus=False)
-            self.move(saved_pos)
-            self.show()
+            self._release_typing_focus()
 
         is_dsa = self._ui_mode == "dsa"
         self.chat_bar_frame.setVisible(not self._collapsed)
@@ -1621,6 +1803,8 @@ class StealthOverlayWindow(QWidget):
         self.jump_bar_frame.setVisible((not self._collapsed) and is_dsa)
         self.interview_subbar.setVisible((not self._collapsed) and (not is_dsa))
         self.answer_view.setVisible(not self._collapsed)
+        self.pinned_context_frame.setVisible((not self._collapsed) and bool(self._pinned_context))
+        self.input_panel.setVisible(not self._collapsed)
         self.footer_label.setVisible(not self._collapsed)
         self.resize_grip_label.setVisible(not self._collapsed)
         self.collapse_btn.setText("+" if self._collapsed else "—")
@@ -1648,6 +1832,10 @@ class StealthOverlayWindow(QWidget):
                 self._toggle_visibility()
             next_mode = "interview" if self._ui_mode == "dsa" else "dsa"
             self.set_ui_mode(next_mode, notify=True)
+        elif hk_id == HOTKEY_FOCUS_INPUT:
+            if self._hidden_by_user:
+                self._toggle_visibility()
+            self._activate_typing_focus()
         elif hk_id == HOTKEY_TOGGLE_HIDE:
             self._toggle_visibility()
         elif hk_id == HOTKEY_SCROLL_UP:

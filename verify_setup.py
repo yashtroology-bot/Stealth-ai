@@ -40,6 +40,7 @@ def check_win32_stealth_and_dsa_panel() -> None:
     app = QApplication.instance() or QApplication(sys.argv)
     submitted: list[str] = []
     selected_langs: list[str] = []
+    pinned_contexts: list[str] = []
     sessions = ChatSessionManager(initial_mode="dsa")
 
     win = StealthOverlayWindow(
@@ -53,6 +54,7 @@ def check_win32_stealth_and_dsa_panel() -> None:
         on_switch_chat=lambda sid: (sessions.switch_session(sid), win.refresh_sessions_bar()),
         on_close_chat=lambda sid: (sessions.close_session(sid), win.refresh_sessions_bar()),
         on_change_language=lambda l: selected_langs.append(l),
+        on_set_custom_context=lambda c: pinned_contexts.append(c),
         on_copy_code=sessions.extract_latest_code,
         get_active_session=sessions.get_active_session,
         get_sessions_summary=sessions.list_sessions_summary,
@@ -87,8 +89,9 @@ def check_win32_stealth_and_dsa_panel() -> None:
     app.processEvents()
     _assert_stealth_hwnd(int(win.winId()))
 
-    # Test opening Paste/Type input box -> ensure HWND keeps WDA_EXCLUDEFROMCAPTURE!
-    win._toggle_input_panel()
+    # Test always-visible bottom input bar + click-to-type + Pin Custom Context!
+    assert win.input_panel.isVisible()
+    win._activate_typing_focus()
     app.processEvents()
     assert win._input_open
     _assert_stealth_hwnd(int(win.winId()))
@@ -97,8 +100,18 @@ def check_win32_stealth_and_dsa_panel() -> None:
     win._submit_typed_prompt()
     app.processEvents()
     assert not win._input_open
+    assert win.input_panel.isVisible()  # Stays always visible at bottom!
     assert len(submitted) == 1 and "linked list" in submitted[0]
     _assert_stealth_hwnd(int(win.winId()))
+
+    # Test pinning & clearing custom user context
+    win.prompt_box.setPlainText("My project uses Next.js, Node.js, Redis & PostgreSQL; avoid recursion.")
+    win._pin_typed_context()
+    app.processEvents()
+    assert win.pinned_context_frame.isVisible()
+    assert len(pinned_contexts) == 1 and "Redis" in pinned_contexts[0]
+    win._clear_pinned_context()
+    assert not win.pinned_context_frame.isVisible() and pinned_contexts[-1] == ""
 
     # Test section anchors & syntax highlighting in DSA HTML renderer
     sample_md = (

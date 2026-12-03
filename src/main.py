@@ -47,6 +47,7 @@ class MeetingAssistantCoordinator:
         initial_ui_mode: str = "dsa",
         initial_language: str = "C++",
         initial_explain_style: str = "English",
+        initial_custom_context: str = "",
     ) -> None:
         self.settings = settings
         self.bridge = bridge
@@ -90,6 +91,7 @@ class MeetingAssistantCoordinator:
         self.brain.explain_style = (
             initial_explain_style if initial_explain_style in EXPLAIN_STYLES else "English"
         )
+        self.brain.custom_user_context = initial_custom_context.strip()
 
         self.audio = SpeakerLoopbackListener(
             auto_mode=self.auto_answer,
@@ -228,6 +230,16 @@ class MeetingAssistantCoordinator:
             self.brain.explain_style = style
             save_ui_prefs({"explain_style": style})
             self.bridge.status_changed.emit(f"Explanation Style: {style}")
+
+    def set_custom_user_context(self, context_text: str) -> None:
+        cleaned = context_text.strip()
+        self.brain.custom_user_context = cleaned
+        save_ui_prefs({"custom_user_context": cleaned})
+        if cleaned:
+            preview = cleaned.replace("\n", " ")[:48]
+            self.bridge.status_changed.emit(f"📌 Custom Context Active: {preview}...")
+        else:
+            self.bridge.status_changed.emit("📌 Custom Context cleared.")
 
     # ---- Primary Voice & Text Actions ----
 
@@ -559,6 +571,8 @@ def main() -> int:
     if initial_explain not in EXPLAIN_STYLES:
         initial_explain = "English"
 
+    initial_custom_ctx = str(prefs.get("custom_user_context") or "").strip()
+
     app = QApplication(sys.argv)
     app.setQuitOnLastWindowClosed(False)
 
@@ -576,6 +590,7 @@ def main() -> int:
         initial_ui_mode=initial_mode,
         initial_language=initial_lang,
         initial_explain_style=initial_explain,
+        initial_custom_context=initial_custom_ctx,
     )
 
     def _quit_cleanly() -> None:
@@ -599,6 +614,7 @@ def main() -> int:
         on_resolve_in_language=coordinator.resolve_active_in_language,
         on_change_approach=coordinator.set_dsa_approach,
         on_change_explain_style=coordinator.set_explain_style,
+        on_set_custom_context=coordinator.set_custom_user_context,
         on_copy_code=coordinator.sessions.extract_latest_code,
         get_active_session=coordinator.sessions.get_active_session,
         get_sessions_summary=coordinator.sessions.list_sessions_summary,
@@ -608,6 +624,7 @@ def main() -> int:
         initial_ui_mode=initial_mode,
         initial_language=initial_lang,
         initial_explain_style=initial_explain,
+        initial_custom_context=initial_custom_ctx,
     )
 
     bridge.status_changed.connect(hud.set_status)

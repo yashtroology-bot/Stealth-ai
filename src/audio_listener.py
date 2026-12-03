@@ -2,12 +2,14 @@ from __future__ import annotations
 
 import collections
 import io
+import os
 import sys
 import threading
 import time
 import wave
 from typing import Callable
 
+os.environ.setdefault("OPENBLAS_NUM_THREADS", "1")
 import numpy as np
 
 try:
