@@ -100,7 +100,14 @@ class InterviewTranscriber:
         self.language = language
         self.min_words_for_auto_answer = min_words_for_auto_answer
 
-        self._client = httpx.Client(timeout=15.0)
+        self._client = httpx.Client(
+            timeout=httpx.Timeout(18.0, connect=4.5),
+            limits=httpx.Limits(
+                max_keepalive_connections=4,
+                max_connections=8,
+                keepalive_expiry=20.0,
+            ),
+        )
         self._lock = threading.Lock()
         self._turns: collections.deque[TranscriptTurn] = collections.deque(maxlen=8)
 
@@ -128,29 +135,64 @@ class InterviewTranscriber:
                 "Missing GROQ_API_KEY in .env (Get free key in 30s at https://console.groq.com/keys)"
             )
 
-        data: dict[str, str] = {
-            "model": self.model,
-            "response_format": "json",
-            "temperature": "0",
-        }
-        if self.language:
-            data["language"] = self.language
-
-        files = {"file": ("speech.wav", wav_bytes, "audio/wav")}
-        headers = {"Authorization": f"Bearer {self.groq_api_key}"}
-
-        resp = self._client.post(
-            "https://api.groq.com/openai/v1/audio/transcriptions",
-            headers=headers,
-            data=data,
-            files=files,
+        stt_vocab_hint = (
+            "Full-Stack AI Engineer technical interview: Python, FastAPI, LLMs, AI Agents, RAG, "
+            "LangChain, LangGraph, LlamaIndex, ChromaDB, pgvector, Cross-Encoder reranking, hybrid search, "
+            "function calling, tool calling, prompt engineering, structured outputs, Pydantic, Zod, "
+            "LoRA, QLoRA, fine-tuning, vLLM, TGI, quantization, PyTorch, OpenAI, Anthropic, Gemini, Groq, "
+            "SSE streaming, WebSockets, WebRTC, voice AI, LLM evaluation, RAGAS, observability, "
+            "React, Next.js, TypeScript, Node.js, Redis, BullMQ, MongoDB, PostgreSQL, AWS, Docker."
         )
-        if resp.status_code == 429:
-            raise RuntimeError("Groq STT rate limit (20 req/min) — wait 3s.")
-        resp.raise_for_status()
 
-        text = (resp.json().get("text") or "").strip()
-        return self._clean_transcript(text)
+        # Primary + independent Groq Whisper backup pool for zero-drop resilience
+        candidate_models = [self.model]
+        for backup in ("whisper-large-v3-turbo", "whisper-large-v3"):
+            if backup not in candidate_models:
+                candidate_models.append(backup)
+
+        headers = {"Authorization": f"Bearer {self.groq_api_key}"}
+        last_err = "Unknown STT error"
+
+        for idx, stt_model in enumerate(candidate_models):
+            for attempt in range(2):
+                data: dict[str, str] = {
+                    "model": stt_model,
+                    "response_format": "json",
+                    "temperature": "0",
+                    "prompt": stt_vocab_hint,
+                }
+                if self.language:
+                    data["language"] = self.language
+
+                files = {"file": ("speech.wav", wav_bytes, "audio/wav")}
+                try:
+                    resp = self._client.post(
+                        "https://api.groq.com/openai/v1/audio/transcriptions",
+                        headers=headers,
+                        data=data,
+                        files=files,
+                    )
+                    if resp.status_code == 429:
+                        last_err = f"{stt_model} rate-limited (429)"
+                        time.sleep(0.55 if idx == 0 and attempt == 0 else 0.25)
+                        break  # immediately switch to secondary Whisper model pool!
+                    if resp.status_code in {500, 502, 503, 504}:
+                        last_err = f"{stt_model} HTTP {resp.status_code}"
+                        time.sleep(0.35)
+                        continue
+                    resp.raise_for_status()
+
+                    text = (resp.json().get("text") or "").strip()
+                    return self._clean_transcript(text)
+                except (httpx.TransportError, httpx.TimeoutException) as net_exc:
+                    last_err = f"Network blip ({net_exc})"
+                    time.sleep(0.3)
+                    continue
+                except Exception as exc:
+                    last_err = str(exc)
+                    break
+
+        raise RuntimeError(f"Voice transcription failed after failover: {last_err}")
 
     @staticmethod
     def _clean_transcript(text: str) -> str:

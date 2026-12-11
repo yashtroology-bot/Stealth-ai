@@ -5,6 +5,7 @@ import shutil
 import sys
 import threading
 
+from pathlib import Path
 from PyQt6.QtWidgets import QApplication
 
 from src.ai_brain import OpenRouterBrain
@@ -15,8 +16,10 @@ from src.config import (
     Settings,
     load_settings,
     load_ui_prefs,
+    save_env_variable,
     save_ui_prefs,
 )
+from src.rag_memory import MongoHybridRagEngine
 from src.search_service import LiveSearchService
 from src.session_store import ChatSessionManager, DSA_LANGUAGES, EXPLAIN_STYLES
 from src.stealth_overlay import StealthOverlayWindow, UiBridge
@@ -78,6 +81,11 @@ class MeetingAssistantCoordinator:
             serper_api_key=settings.serper_api_key,
             tavily_api_key=settings.tavily_api_key,
         )
+        self.rag = MongoHybridRagEngine(
+            enabled=settings.enable_rag_memory,
+            mongodb_uri=settings.mongodb_uri,
+            db_name=settings.mongodb_db_name,
+        )
         self.brain = OpenRouterBrain(
             api_key=settings.openrouter_api_key,
             groq_api_key=settings.groq_api_key,
@@ -122,6 +130,40 @@ class MeetingAssistantCoordinator:
                 self.companion.update(status="Keys needed in .env", answer=msg)
 
         self.audio.start()
+        self._executor.submit(self._startup_rag_check)
+
+    def _startup_rag_check(self) -> None:
+        # Auto-ingest resume.pdf / resume.txt / resume.md from project root if present & no resume indexed yet
+        stats = self.rag.get_stats()
+        if int(stats.get("resume_chunks") or 0) == 0:
+            for fname in ("resume.pdf", "Resume.pdf", "resume.txt", "resume.md"):
+                candidate = PROJECT_ROOT / fname
+                if candidate.exists():
+                    try:
+                        cnt = self.rag.ingest_resume_file(candidate)
+                        if cnt > 0:
+                            self.bridge.status_changed.emit(
+                                f"📄 Auto-indexed {fname} ({cnt} Resume chunks ready!)"
+                            )
+                            break
+                    except Exception:
+                        pass
+        # Wait briefly if MongoDB background connect was launched
+        if self.settings.has_valid_mongodb_uri:
+            for _ in range(12):
+                if self.rag.is_mongo_connected:
+                    break
+                threading.Event().wait(0.35)
+            if self.rag.is_mongo_connected and not self.brain.custom_user_context:
+                cloud_ctx = self.rag.fetch_cloud_custom_context()
+                if cloud_ctx:
+                    self.brain.custom_user_context = cloud_ctx
+        self._emit_rag_badge()
+
+    def _emit_rag_badge(self) -> None:
+        self.bridge.rag_badge_changed.emit(
+            self.rag.get_short_badge(), self.rag.is_mongo_connected
+        )
 
     def stop(self) -> None:
         if self._current_cancel is not None:
@@ -235,11 +277,74 @@ class MeetingAssistantCoordinator:
         cleaned = context_text.strip()
         self.brain.custom_user_context = cleaned
         save_ui_prefs({"custom_user_context": cleaned})
+        self.rag.sync_custom_context_to_cloud(cleaned)
         if cleaned:
             preview = cleaned.replace("\n", " ")[:48]
             self.bridge.status_changed.emit(f"📌 Custom Context Active: {preview}...")
         else:
             self.bridge.status_changed.emit("📌 Custom Context cleared.")
+
+    def connect_mongodb_uri(self, uri: str) -> None:
+        clean_uri = uri.strip()
+        if not clean_uri:
+            return
+        self.bridge.status_changed.emit("Connecting to MongoDB & syncing RAG memory...")
+
+        def _worker() -> None:
+            ok, msg = self.rag.connect_mongodb(clean_uri, self.settings.mongodb_db_name)
+            if ok:
+                try:
+                    save_env_variable("MONGODB_URI", clean_uri)
+                except Exception:
+                    pass
+                if self.brain.custom_user_context:
+                    self.rag.sync_custom_context_to_cloud(self.brain.custom_user_context)
+            self._emit_rag_badge()
+            self.bridge.status_changed.emit(msg)
+
+        self._executor.submit(_worker)
+
+    def ingest_resume_input(self, raw_text_or_path: str) -> None:
+        cleaned = raw_text_or_path.strip().strip('"').strip("'")
+        if not cleaned:
+            return
+
+        def _worker() -> None:
+            try:
+                maybe_path = Path(cleaned)
+                if len(cleaned) < 260 and "\n" not in cleaned and maybe_path.exists():
+                    count = self.rag.ingest_resume_file(maybe_path)
+                else:
+                    count = self.rag.ingest_resume_text(cleaned)
+                self._emit_rag_badge()
+                if count > 0:
+                    sync_tag = " + Synced to MongoDB!" if self.rag.is_mongo_connected else " (Local Hot RAM ready!)"
+                    self.bridge.status_changed.emit(
+                        f"📄 Resume Indexed ({count} semantic chunks){sync_tag}"
+                    )
+                else:
+                    self.bridge.status_changed.emit("Could not extract text from Resume input.")
+            except Exception as exc:
+                self.bridge.status_changed.emit(f"Resume import error: {exc}")
+
+        self._executor.submit(_worker)
+
+    def add_rag_task_or_note(self, note_text: str) -> None:
+        ch = self.rag.add_task_or_note(note_text)
+        if ch is not None:
+            self._emit_rag_badge()
+            sync_tag = " (Synced to MongoDB)" if self.rag.is_mongo_connected else ""
+            self.bridge.status_changed.emit(f"📌 Saved Meeting Task / Memory{sync_tag}!")
+
+    def preview_rag_memory(self) -> None:
+        md = "## 🧠 MongoDB & Hybrid RAG Memory Overview\n\n" + self.rag.get_resume_preview_markdown()
+        self.bridge.answer_error.emit(md)
+        self.bridge.status_changed.emit("Showing indexed Resume & Meeting RAG memory.")
+
+    def clear_resume_memory(self) -> None:
+        self.rag.clear_category("resume")
+        self._emit_rag_badge()
+        self.bridge.status_changed.emit("Cleared indexed Resume chunks.")
 
     # ---- Primary Voice & Text Actions ----
 
@@ -424,13 +529,13 @@ class MeetingAssistantCoordinator:
             )
         )
 
-        had_code_in_chat = any("```" in prev_a for _, prev_a in prior_history)
-        is_dsa = (
-            (current_ui_mode == "dsa")
-            or self.brain.is_coding_prompt(question_text)
-            or (bool(prior_history) and had_code_in_chat and not is_new_problem)
-        )
-        is_cross_question = bool(prior_history) and not is_new_problem
+        is_dsa = (current_ui_mode == "dsa") or self.brain.is_coding_prompt(question_text)
+        if is_dsa:
+            is_cross_question = bool(prior_history) and not is_new_problem
+        else:
+            is_cross_question = bool(prior_history) and self.brain.is_spoken_cross_question(
+                question_text, prior_history[-1] if prior_history else None
+            )
 
         self.bridge.answer_started.emit(
             f"Answering Cross-Question using Chat Reference ({selected_lang})..."
@@ -452,8 +557,14 @@ class MeetingAssistantCoordinator:
                 answer="Searching Google & Official LeetCode Optimal Solutions...",
             )
 
+        # Fast <3ms Hot-RAM Hybrid RAG lookup (Resume, Projects, Meeting Tasks & Past Q&As)
+        rag_res = self.rag.retrieve_relevant_context(question_text, is_dsa=is_dsa)
+        rag_ctx = rag_res.formatted_context
+        rag_badge = rag_res.badge_label
+
         search_ctx = ""
         search_provider = ""
+        matched_problem_badge = ""
 
         if self.settings.enable_web_search:
             if is_dsa:
@@ -475,6 +586,7 @@ class MeetingAssistantCoordinator:
                     )
                     search_ctx = dsa_grounding.context_for_llm or cached_grounding
                     search_provider = dsa_grounding.provider
+                    matched_problem_badge = dsa_grounding.badge_text
                     if dsa_grounding.badge_text or search_ctx:
                         self.sessions.update_turn_grounding(
                             session_id,
@@ -484,7 +596,7 @@ class MeetingAssistantCoordinator:
                         )
                         if session_id == self.sessions.active_id:
                             self.bridge.sessions_updated.emit()
-            elif len(question_text) < 340:
+            elif len(question_text) < 360 and not self.brain.is_logistics_only(question_text):
                 search_ctx, search_provider = self.search_service.search_formatted(question_text)
 
         if cancel_event.is_set():
@@ -493,7 +605,8 @@ class MeetingAssistantCoordinator:
         full_text_parts: list[str] = []
 
         def _on_model(model_tag: str) -> None:
-            src_tag = f" + {search_provider}" if search_provider else ""
+            extras = [x for x in (search_provider, rag_badge) if x]
+            src_tag = (" + " + " + ".join(extras)) if extras else ""
             info_str = f"{model_tag}{src_tag}"
             self.sessions.update_turn_grounding(
                 session_id, turn_idx, model_info=info_str
@@ -513,10 +626,11 @@ class MeetingAssistantCoordinator:
                 self.companion.update(answer="".join(full_text_parts))
 
         try:
-            self.brain.stream_answer(
+            final_answer = self.brain.stream_answer(
                 latest_question=question_text,
                 earlier_context=earlier_ctx,
                 search_context=search_ctx,
+                rag_context=rag_ctx,
                 chat_history=prior_history,
                 ui_mode="dsa" if is_dsa else current_ui_mode,
                 coding_language=selected_lang,
@@ -528,6 +642,14 @@ class MeetingAssistantCoordinator:
                 on_model_used=_on_model,
             )
             if not cancel_event.is_set():
+                if final_answer.strip() and not is_cross_question:
+                    self.rag.record_qa_turn_async(
+                        question=question_text,
+                        answer=final_answer,
+                        mode="dsa" if is_dsa else "interview",
+                        matched_badge=matched_problem_badge,
+                    )
+                    self._emit_rag_badge()
                 if session_id == self.sessions.active_id:
                     self.bridge.answer_finished.emit()
                     self.bridge.sessions_updated.emit()
@@ -615,6 +737,11 @@ def main() -> int:
         on_change_approach=coordinator.set_dsa_approach,
         on_change_explain_style=coordinator.set_explain_style,
         on_set_custom_context=coordinator.set_custom_user_context,
+        on_connect_mongodb=coordinator.connect_mongodb_uri,
+        on_ingest_resume=coordinator.ingest_resume_input,
+        on_add_rag_note=coordinator.add_rag_task_or_note,
+        on_preview_rag=coordinator.preview_rag_memory,
+        on_clear_resume=coordinator.clear_resume_memory,
         on_copy_code=coordinator.sessions.extract_latest_code,
         get_active_session=coordinator.sessions.get_active_session,
         get_sessions_summary=coordinator.sessions.list_sessions_summary,
@@ -625,6 +752,8 @@ def main() -> int:
         initial_language=initial_lang,
         initial_explain_style=initial_explain,
         initial_custom_context=initial_custom_ctx,
+        initial_mongodb_uri=settings.mongodb_uri,
+        initial_rag_badge=coordinator.rag.get_short_badge(),
     )
 
     bridge.status_changed.connect(hud.set_status)
@@ -639,6 +768,7 @@ def main() -> int:
     bridge.track_changed.connect(hud.set_track_badge)
     bridge.sessions_updated.connect(hud.refresh_sessions_bar)
     bridge.problem_badge_changed.connect(hud.set_problem_badge)
+    bridge.rag_badge_changed.connect(hud.set_rag_badge)
 
     hud.set_auto_mode(settings.auto_answer_enabled)
     hud.refresh_sessions_bar()

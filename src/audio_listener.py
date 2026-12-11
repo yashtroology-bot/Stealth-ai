@@ -18,7 +18,7 @@ except ImportError:  # pragma: no cover
     pyaudio = None  # type: ignore
 
 TARGET_SAMPLE_RATE = 16000
-MANUAL_CHUNK_ROTATE_SEC = 24.0  # Seamless chunking for very long (30-90s) questions
+MANUAL_CHUNK_ROTATE_SEC = 55.0  # Captures full 1-55s spoken questions in 1 seamless WAV call!
 
 
 def _get_active_render_guids() -> str:
@@ -230,8 +230,8 @@ class SpeakerLoopbackListener:
         duration_sec = full_audio.size / float(TARGET_SAMPLE_RATE)
 
         peak = float(np.max(np.abs(full_audio))) if full_audio.size else 0.0
-        if 0.0015 < peak < 0.35:
-            gain = min(14.0, 0.72 / peak)
+        if 0.0004 < peak < 0.35:
+            gain = min(18.0, 0.72 / peak)
             full_audio = full_audio * gain
 
         pcm16 = np.clip(full_audio * 32767.0, -32768, 32767).astype(np.int16)

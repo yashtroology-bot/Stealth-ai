@@ -34,7 +34,7 @@ if (-not (Test-Path $VenvPython)) {
     python -m venv $VenvDir
 }
 
-$MarkerFile = Join-Path $VenvDir ".deps_installed_v1"
+$MarkerFile = Join-Path $VenvDir ".deps_installed_v2"
 if (-not (Test-Path $MarkerFile)) {
     Write-Host "[Setup] Installing dependencies..." -ForegroundColor Cyan
     & $VenvPython -m pip install --disable-pip-version-check -r $ReqFile

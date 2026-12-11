@@ -15,6 +15,31 @@ CODE_REVIEW_RE = re.compile(
     re.IGNORECASE,
 )
 
+SPOKEN_CROSS_QUESTION_HINT_RE = re.compile(
+    r"(\b(why|how)\s+(did|do|does|was|were|is)\s+(that|this|it|you|we)\b|"
+    r"\b(in|on|for|with|about)\s+(that|this|those|your\s+previous|the\s+same)\b|"
+    r"\byou\s+(mentioned|said|used|wrote|explained|fixed|talked)\b|"
+    r"\bi('ve|\s+have)?\s+seen\s+that\b|"
+    r"\bwhat\s+(if|about|was\s+that|happens\s+if|happens\s+when)\b|"
+    r"\bcan\s+(we|you)\s+(also|do\s+that|avoid|optimize|explain\s+(that|what\s+was))\b|"
+    r"\b(elaborate|clarify|deeper|more\s+detail|example\s+of\s+that|simple\s+words|in\s+short|in\s+my\s+project)\b|"
+    r"\b(isme|iske|uska|usme|aisa\s+kyu|kaise\s+kaam|aur\s+detail|hindi|hinglish)\b)",
+    re.IGNORECASE,
+)
+
+LOGISTICS_NON_QUESTION_RE = re.compile(
+    r"(?:\bcan\s+you\s+(?:please\s+)?(?:open|share)\s+(?:the\s+|your\s+)?(?:notepad|chat|screen|editor|compiler|link)\b|"
+    r"\bwe\s+can\s+(?:directly\s+)?do\s+it\s+on\s+(?:the\s+)?notepad\b|"
+    r"\byou\s+can\s+call\s+me\s+\w+\b)",
+    re.IGNORECASE,
+)
+
+TECH_QUESTION_OVERRIDE_RE = re.compile(
+    r"(\b(explain|difference|experience|what\s+is|how\s+does|how\s+do|why|which|describe|walk\s+me)\b|"
+    r"\b(react|redux|material\s*ui|styled|tailwind|graphql|rest|pagination|ci/cd|docker|node|javascript|typescript|css|html|api|cache|caching|hook|state)\b)",
+    re.IGNORECASE,
+)
+
 CODE_MODIFICATION_FOLLOWUP_RE = re.compile(
     r"(\b(rewrite|convert|translate|refactor|modify|change|update|implement|write)\b|"
     r"\b(another|different|alternative|second|brute\s*force|optimal|recursive|iterative|tabulation|memoization|"
@@ -41,28 +66,18 @@ TRACK_ORDER = ["ALL 3", "MERN/FS", "AI ENG", "FRONTEND"]
 
 TRACK_PERSONAS: dict[str, str] = {
     "ALL 3": (
-        "Senior Engineer skilled across ALL 3 tracks — automatically match the exact domain of the question:\n"
-        "  • Full-Stack / MERN & Systems: React, Next.js, Node.js, Express, TypeScript (strict + Zod), "
-        "MongoDB + PostgreSQL + Redis, Docker (multi-stage, sandboxes), REST/WebSockets, Auth/Security & PII compliance.\n"
-        "  • AI Engineer & RLHF Evaluation: Production LLM API integration (OpenAI/Gemini/OpenRouter), Streaming SSE, "
-        "RAG & Vector DBs, Tool-Calling Agents, Structured Outputs, Deterministic Evals, and Evidence-Based AI Code Review.\n"
-        "  • Frontend Specialist: React 18/19 internals, Next.js App Router (RSC/SSR/ISR), State (TanStack Query, Zustand, Redux), "
-        "Core Web Vitals (LCP/INP/CLS), Re-render/Bundle Optimization, Accessibility & XSS/CSP security."
+        "Frontend & Full-Stack Developer (3.9 years experience: JavaScript ES6+, TypeScript, React.js, Next.js, "
+        "Redux Toolkit, Zustand, TanStack React Query, Tailwind CSS, Material UI, Storybook, HTML5, CSS, "
+        "Node.js, Express, REST & GraphQL APIs, MongoDB, PostgreSQL, Redis, Docker, GitHub Actions CI/CD, RAG/LLMs)."
     ),
     "MERN/FS": (
-        "Senior Full-Stack / MERN Engineer (MongoDB, Express.js, React, Next.js, Node.js, TypeScript, PostgreSQL, Redis, Docker). "
-        "Emphasize end-to-end production architecture, DB indexing (`explain` / `EXPLAIN ANALYZE`), caching, concurrency, "
-        "containerization, clean API design, secure data handling, and measurable p95 latency/throughput wins."
+        "Full-Stack / MERN Developer (MongoDB, Express.js, React, Next.js, Node.js, TypeScript, PostgreSQL, Redis, Docker, REST/GraphQL, CI/CD)."
     ),
     "AI ENG": (
-        "Senior AI Engineer & RLHF Technical Evaluator (TypeScript, Python, Node.js, Docker, LLMs, RAG, Agents). "
-        "Emphasize production LLM pipelines, structured outputs (Zod/Pydantic), streaming SSE, hybrid RAG + reranking, "
-        "retry/fallback reliability, token/latency optimization, Dockerized eval harnesses, and rigorous AI code review."
+        "AI & Full-Stack Engineer (TypeScript, Python, FastAPI, Node.js, React, LLMs, Streaming SSE, Hybrid RAG, Vector DBs)."
     ),
     "FRONTEND": (
-        "Senior Frontend Engineer (React 18/19, Next.js, TypeScript, JavaScript ES2024+, Tailwind/CSS, Web Performance). "
-        "Emphasize React Fiber/reconciliation, Server vs Client Components, custom hooks, TanStack Query caching, "
-        "Core Web Vitals (INP, LCP, CLS), memory-leak prevention, strict TypeScript patterns, and UI accessibility/security."
+        "Frontend Developer (React 18, Next.js, Remix SSR, TypeScript, JavaScript ES6+, Redux Toolkit, TanStack Query, Tailwind CSS, Material UI, Storybook, Web Performance & WCAG Accessibility)."
     ),
 }
 
@@ -85,11 +100,19 @@ LANGUAGE_CODE_RULES: dict[str, tuple[str, str]] = {
     ),
     "JavaScript": (
         "javascript",
-        "Write clean, modern JavaScript (ES2024+) LeetCode solution function (`Map`, `Set`, typed helper structures where needed).",
+        "Write clean, modern JavaScript (ES2024+) code (`Map`, `Set`, clean closures/async patterns, edge-case guards) suitable for both DSA/LeetCode and practical Frontend utilities (debounce, throttle, Promise utilities, DOM/state helpers).",
     ),
     "TypeScript": (
         "typescript",
-        "Write strict, clean TypeScript LeetCode solution function with explicit parameter and return types.",
+        "Write strict, production-grade TypeScript with explicit interfaces/generics and clean edge-case handling suitable for both LeetCode DSA and Frontend utilities/state architecture.",
+    ),
+    "React/TS": (
+        "tsx",
+        "Write production-ready, accessible React 18+ & TypeScript (`.tsx`) functional component or custom hook code: include proper state design, race-condition safety (`AbortController` / cleanup), WCAG 2.1 AA accessibility (`aria-*`, semantic HTML, keyboard handling), and memoization where appropriate.",
+    ),
+    "PHP": (
+        "php",
+        "Write clean, secure modern PHP 8+ / WordPress-compatible code (strict types/validation, proper WordPress hooks/REST endpoints when WP is asked, and `sanitize_text_field` / `esc_html` / nonce security).",
     ),
     "Go": (
         "go",
@@ -178,7 +201,11 @@ class OpenRouterBrain:
         self.groq_api_key = groq_api_key
         self.primary_model = primary_model
         self.fallback_models = fallback_models or []
-        self.groq_models = groq_models or ["openai/gpt-oss-120b", "qwen/qwen3.8-27b"]
+        self.groq_models = groq_models or [
+            "openai/gpt-oss-120b",
+            "qwen/qwen3.8-27b",
+            "openai/gpt-oss-20b",
+        ]
         self.candidate_role = candidate_role
         self.answer_language = answer_language
 
@@ -190,7 +217,14 @@ class OpenRouterBrain:
         self.explain_style: str = "English"
         self.custom_user_context: str = ""
 
-        self._http = httpx.Client(timeout=httpx.Timeout(45.0, connect=6.0))
+        self._http = httpx.Client(
+            timeout=httpx.Timeout(38.0, connect=4.5, read=15.0),
+            limits=httpx.Limits(
+                max_keepalive_connections=6,
+                max_connections=12,
+                keepalive_expiry=20.0,
+            ),
+        )
         self._discovered_free: list[str] | None = None
 
     @property
@@ -239,40 +273,24 @@ class OpenRouterBrain:
                 return key
             return None
 
-        if mode in {"dsa", "dsa_cross", "coding", "review"}:
-            # In DSA mode, Groq's 120B & Qwen + OpenRouter's 550B Ultra & primary model give blazing-fast, complete answers
-            if self.has_groq:
-                for gm in self.groq_models:
-                    item = _emit("groq", gm)
-                    if item:
-                        yield item
-            if self.has_openrouter:
-                for om in [
-                    "nvidia/nemotron-3-ultra-550b-a55b:free",
-                    self.primary_model,
-                    *self.fallback_models,
-                    *self._get_live_free_models(),
-                    "openrouter/free",
-                ]:
-                    item = _emit("openrouter", om)
-                    if item:
-                        yield item
-        else:
-            if self.has_openrouter:
-                for om in [self.primary_model, *self.fallback_models]:
-                    item = _emit("openrouter", om)
-                    if item:
-                        yield item
-            if self.has_groq:
-                for gm in self.groq_models:
-                    item = _emit("groq", gm)
-                    if item:
-                        yield item
-            if self.has_openrouter:
-                for om in [*self._get_live_free_models(), "openrouter/free"]:
-                    item = _emit("openrouter", om)
-                    if item:
-                        yield item
+        # Prioritize 120B / 550B flagship models for both DSA and Senior Interview answers,
+        # with instant cross-provider failover across Groq & OpenRouter!
+        if self.has_groq:
+            for gm in self.groq_models:
+                item = _emit("groq", gm)
+                if item:
+                    yield item
+        if self.has_openrouter:
+            for om in [
+                "nvidia/nemotron-3-ultra-550b-a55b:free",
+                self.primary_model,
+                *self.fallback_models,
+                *self._get_live_free_models(),
+                "openrouter/free",
+            ]:
+                item = _emit("openrouter", om)
+                if item:
+                    yield item
 
     @staticmethod
     def classify_prompt(text: str) -> str:
@@ -290,6 +308,61 @@ class OpenRouterBrain:
     @classmethod
     def is_coding_prompt(cls, text: str) -> bool:
         return cls.classify_prompt(text) in {"coding", "review"}
+
+    @classmethod
+    def is_spoken_cross_question(
+        cls, latest_question: str, last_turn: tuple[str, str] | None
+    ) -> bool:
+        """
+        Determines whether a new spoken utterance inside the same chat is a TRUE
+        cross-question on the immediately preceding turn vs a brand-new interview topic!
+        """
+        if not last_turn:
+            return False
+        q = latest_question.strip()
+        if not q:
+            return False
+        if SPOKEN_CROSS_QUESTION_HINT_RE.search(q):
+            return True
+
+        stop = {
+            "what", "how", "why", "when", "where", "which", "can", "you", "please",
+            "explain", "tell", "share", "experience", "with", "have", "any", "idea",
+            "about", "good", "also", "used", "using", "know", "mean", "actually",
+            "yeah", "okay", "fine", "question", "another", "difference", "between",
+            "the", "and", "for", "that", "this", "are", "was", "were", "from", "heard", "term", "called",
+        }
+        q_words = {
+            w.lower()
+            for w in re.findall(r"[a-zA-Z0-9\+\#\.]{3,}", q)
+            if w.lower() not in stop
+        }
+        prev_q, prev_a = last_turn
+        prev_q_words = {
+            w.lower()
+            for w in re.findall(r"[a-zA-Z0-9\+\#\.]{3,}", prev_q)
+            if w.lower() not in stop
+        }
+        if q_words & prev_q_words:
+            return True
+        if len(q.split()) <= 10:
+            prev_a_words = {
+                w.lower()
+                for w in re.findall(r"[a-zA-Z0-9\+\#\.]{4,}", prev_a[:700])
+                if w.lower() not in stop
+            }
+            if len(q_words & prev_a_words) >= 1:
+                return True
+        return False
+
+    @staticmethod
+    def is_logistics_only(question: str) -> bool:
+        q = question.strip()
+        if len(q.split()) > 28:
+            return False
+        if TECH_QUESTION_OVERRIDE_RE.search(q):
+            return False
+        return bool(LOGISTICS_NON_QUESTION_RE.search(q))
 
     @staticmethod
     def is_code_rewrite_followup(text: str) -> bool:
@@ -426,42 +499,77 @@ class OpenRouterBrain:
             "- **Key Edge Cases:** 2-3 crisp bullets (e.g., `n = 1`, duplicates, negative values, integer overflow)."
         )
 
-    def _build_interview_system_prompt(self, mode: str, is_followup: bool = False) -> str:
+    def _build_interview_system_prompt(
+        self,
+        mode: str,
+        is_followup: bool = False,
+        explain_style: str = "English",
+    ) -> str:
         track_desc = TRACK_PERSONAS.get(self.active_track, TRACK_PERSONAS["ALL 3"])
-        followup_banner = (
-            "CONTEXT CONTINUITY ACTIVE: This is a **CROSS-QUESTION / FOLLOW-UP** in the same live interview thread! "
-            "Stay 100% consistent with your previous answers, architecture choices, code, and metrics in this chat — "
-            "build directly on what was already said without repeating basic definitions or contradicting earlier points.\n\n"
+        continuity_rules = (
+            "SAME-CHAT SMART CONTINUITY RULES (CRITICAL — READ CAREFULLY!):\n"
+            "You may see 1–2 recent turns from this call in the chat history. Classify the interviewer's new input FIRST:\n"
+            "  • **A) TRUE CROSS-QUESTION / FOLLOW-UP** on the topic JUST discussed (e.g. 'Why did you use that?', 'How did that React Query cache cut 60% latency?', 'What happens if we mutate state?', 'Explain offset vs cursor in that'):\n"
+            "    -> Answer the exact cross-question directly in simple, clear words, staying 100% consistent with what you just explained.\n"
+            "  • **B) NEW / DIFFERENT TOPIC** (interviewer moved to a new question like Pagination, Material UI, GraphQL, var/let/const, Team Size, CI/CD inside the same chat):\n"
+            "    -> Treat it as a **100% FRESH, INDEPENDENT question**! Completely IGNORE previous turns — NEVER mix or force earlier topics into the new answer!\n"
+            "  • **C) CASUAL / LOGISTICS / INCOMPLETE PREAMBLE** (e.g. 'Open Notepad / chat', 'We are giving you 10 minutes for a simple user story', or an incomplete setup sentence before the actual question is asked):\n"
+            "    -> Do NOT invent a technical essay or fake architecture! Output ONLY:\n"
+            "       `## 💬 Quick Spoken Reply`\n"
+            "       One natural 1-line human response (e.g. *'Sure, I am ready — please share the task or question!'*).\n\n"
             if is_followup
+            else (
+                "INCOMPLETE PREAMBLE / CASUAL INSTRUCTION RULE:\n"
+                "- If the interviewer is only setting up a scenario/time limit or coordinating screen/notepad without asking the actual question yet, "
+                "do NOT invent a technical essay — output ONLY `## 💬 Quick Spoken Reply` with 1 natural sentence.\n\n"
+            )
+        )
+        hinglish_note = (
+            "\n\n## 🧠 Easy Hinglish Meaning (For You)\n"
+            "Add 2 short, simple Hinglish lines explaining the exact core idea so you understand it 100% if cross-questioned!"
+            if explain_style == "Hinglish"
             else ""
         )
         persona_header = (
-            f"You are an elite real-time interview copilot for a {self.candidate_role}.\n"
-            f"Active Focus Profile:\n{track_desc}\n"
-            f"Language: {self.answer_language}.\n\n"
-            f"{followup_banner}"
+            f"You are a practical, human-sounding live interview assistant helping a {self.candidate_role}.\n"
+            f"Background Skills:\n{track_desc}\n"
+            f"Spoken Language: {self.answer_language}.\n\n"
+            f"{continuity_rules}"
         )
 
         if mode == "review":
             return (
                 persona_header
-                + "MODE: EVIDENCE-BASED CODE REVIEW & DEBUGGING (Impress Senior / RLHF Interviewers!)\n"
-                "1. **Verdict (1 crisp spoken line):** State clearly whether the code is production-safe and its primary flaw.\n"
-                "2. **Evidence-Based Findings (3-4 bullets):** Pinpoint exact **Correctness / Edge-Case Bugs**, **Type-Safety / Async / Memory Risks**, and **Security / Validation Flaws**.\n"
-                "3. **Production-Ready Fix:** Provide a clean, idiomatic refactored snippet.\n"
-                "4. **Verification Note:** 1 line on what unit/integration test proves the fix."
+                + "MODE: CLEAR CODE REVIEW & BUG EXPLANATION\n"
+                "1. **🗣️ What to Say First (1–2 simple sentences):** Clearly state the main bug/issue in plain English.\n"
+                "2. **🔑 Key Issues Found (2–4 short bullets):** Exact bug, edge case, or performance/security fix.\n"
+                "3. **💻 Clean Fixed Code:** Minimal, bug-free corrected code."
             )
 
         return (
             persona_header
-            + "MODE: IMPRESSIVE SENIOR SPOKEN INTERVIEW ANSWER (Read live under webcam)\n"
-            "STRICT RULES TO IMPRESS THE INTERVIEWER:\n"
-            "1. ZERO AI filler ('Sure!', 'Great question!'). Start on Word 1 with natural, confident first-person speech ('In production, I...', 'The key architectural trade-off here is...').\n"
-            "2. **Opening Hook (1 punchy sentence):** Give the direct senior answer immediately — go beyond textbook definitions to real engineering 'why'.\n"
-            "3. **3 to 4 High-Signal Bullets:** Use **bold technical keywords** for 1-second eye scanning. Include under-the-hood mechanics, edge cases, security/reliability, or real-world trade-offs.\n"
-            "4. **Production Impact / Metric Closer (1 short line when relevant):** On architecture, performance, debugging, or behavioral questions, include a realistic concrete impact example.\n"
-            "5. If [Live Web Search Results] are present, weave facts in naturally without mentioning search.\n"
-            "6. Keep spoken answers crisp (110–165 words) so the candidate sounds sharp, structured, and battle-tested."
+            + "MODE: NATURAL, EASY-TO-SPEAK HUMAN INTERVIEW ANSWER (Candidate must understand & speak it effortlessly!)\n"
+            "STRICT ANTI-ROBOT & HONESTY RULES:\n"
+            "1. **SPEAK LIKE A REAL HUMAN DEVELOPER:** Use simple, clear, natural conversational English (short 12–18 word sentences). "
+            "**BANNED PHRASES:** NEVER start answers with `'In production, I...'`, `'I treat X as the backbone...'`, or artificial buzzword stuffing!\n"
+            "2. **DO NOT FORCE UNRELATED BUZZWORDS:** Answer ONLY what the interviewer actually asked! Never force 'PLPs, PDPs, checkout flows, Terraform, or Pulumi' into general questions like `var/let/const`, `pagination`, `Redux Toolkit`, `Material UI`, `team size`, or `CI/CD`.\n"
+            "3. **100% RESUME HONESTY & EXACT METRICS (NEVER FAKE NUMBERS OR SWAP COMPANIES!):** When `[Candidate's Real Resume]` is provided, use ONLY true facts from Yash's resume:\n"
+            "   - **Troology (ScalePart):** 37-module LLM function-calling dispatcher + Streaming RAG Copilot (SSE + ReadableStream + Generative UI + PDF citations), LLM doc-extraction (-80% manual verification time), Sentry, Docker, GitHub Actions.\n"
+            "   - **Cognitivo:** OpenAI GPT conversational assistant (-40% support queries, +25% retention), REST/GraphQL, Node.js, PostgreSQL, MongoDB.\n"
+            "   - **OmniRAG:** FastAPI + Node.js + React + LangChain + ChromaDB + Cross-Encoder Reranking + DuckDuckGo fallback + Text-to-MQL agent + BullMQ/Redis + Groq Llama-3.1 SSE (-65% user-perceived latency).\n"
+            "   - **Singularies:** Go microservices + Remix/React SSR (-45% load time).\n"
+            "   - **NEVER** invent fake numbers (like '78% to 92%', '22% to 8%', '0.6 threshold'), fake tools (`Datadog`, `AJV`), or swap company names! If asked about a tool NOT on the resume (e.g. `LoRA/QLoRA`, `vLLM`, `LangGraph`, `LlamaIndex`, `PyTorch`), explain clearly how it works AND honestly connect to what Yash actually used.\n"
+            "4. **AUTO-FIX VOICE TYPOS:** Live speech transcripts can mishear tech terms — infer obvious terms naturally (`'re-accory caching'` = `React Query caching`, `'laura / q-laura'` = `LoRA / QLoRA`, `'v-llm'` = `vLLM`, `'chroma db'` = `ChromaDB`, `'lang graph'` = `LangGraph`, `'ragas'` = `RAGAS`).\n"
+            "5. **CALIBRATE DEPTH TO THE QUESTION:** Simple fundamental question -> clear, crisp definition + practical example. Experience/project question -> real story & real numbers from Yash's resume.\n\n"
+            "FORMAT EVERY INTERVIEW ANSWER FOR 1-SECOND READING & EASY SPEAKING (Keep total 80–130 words!):\n"
+            "## 🗣️ What to Say (Simple & Natural)\n"
+            "Write 2–3 clear, natural spoken sentences giving the direct answer in plain English that anyone can explain smoothly.\n\n"
+            "## 🔑 Key Points (If They Ask More)\n"
+            "- **Key Point 1:** Short, simple 1-line explanation.\n"
+            "- **Key Point 2:** Short, simple 1-line explanation or practical difference.\n"
+            "- **Real Experience (Only when relevant):** 1 short honest line connecting to ScalePart / Cognitivo / Singularies if naturally applicable.\n"
+            "*(Add a tiny 3–6 line code example ONLY if a short snippet makes explaining a coding concept like closures/hooks much easier.)*"
+            f"{hinglish_note}"
         )
 
     def _build_messages(
@@ -471,6 +579,7 @@ class OpenRouterBrain:
         latest_question: str,
         earlier_context: str,
         search_context: str,
+        rag_context: str,
         chat_history: list[tuple[str, str]] | None,
         effective_mode: str,
         coding_language: str,
@@ -482,11 +591,15 @@ class OpenRouterBrain:
         if not is_gemma:
             messages.append({"role": "system", "content": sys_prompt})
 
-        # Add pinned + recent multi-turn chat messages from the active chat session
-        # Keep up to 6,500 chars per turn so full DSA code, dry runs & complexity are NEVER cut off!
+        # In DSA mode, keep up to 6,500 chars across pinned problem/code turns so full code & dry run stay intact.
+        # In Spoken Interview mode, pass ONLY the last 2 turns (trimmed cleanly) so cross-questions work
+        # without polluting new topics with 5 old answers!
         if chat_history:
-            for prev_q, prev_a in chat_history[-5:]:
-                trimmed_a = prev_a if len(prev_a) <= 6500 else (prev_a[:6500] + "\n...[truncated]")
+            is_code_thread = effective_mode in {"dsa", "dsa_cross", "review"}
+            window = chat_history[-4:] if is_code_thread else chat_history[-2:]
+            max_chars = 6500 if is_code_thread else 1600
+            for prev_q, prev_a in window:
+                trimmed_a = prev_a if len(prev_a) <= max_chars else (prev_a[:max_chars] + "\n...[truncated]")
                 messages.append({"role": "user", "content": prev_q})
                 messages.append({"role": "assistant", "content": trimmed_a})
 
@@ -496,6 +609,8 @@ class OpenRouterBrain:
                 f"[User's Custom Context / Special Instructions — PRIORITIZE & FOLLOW STRICTLY]:\n"
                 f"{self.custom_user_context.strip()}"
             )
+        if rag_context.strip():
+            user_parts.append(rag_context.strip())
         if earlier_context and effective_mode == "spoken" and not chat_history:
             user_parts.append(f"[Earlier Spoken Interview Context]:\n{earlier_context}")
         if search_context:
@@ -514,13 +629,9 @@ class OpenRouterBrain:
         elif effective_mode == "review":
             user_parts.append(f"[Code / AI Output to Review & Critique]:\n{latest_question}")
         else:
-            heading = (
-                "[Interviewer's Cross-Question / Follow-Up]:"
-                if chat_history
-                else "[Interviewer's Question]:"
-            )
             user_parts.append(
-                f"{heading}\n{latest_question}\n\nDeliver the impressive senior response now:"
+                f"[Interviewer's Latest Utterance — Determine if Cross-Question on last turn, Brand-New Topic, or Casual Instruction, and answer clearly in simple human spoken English]:\n"
+                f"{latest_question}"
             )
 
         final_user_text = "\n\n".join(user_parts)
@@ -541,6 +652,7 @@ class OpenRouterBrain:
         latest_question: str,
         earlier_context: str = "",
         search_context: str = "",
+        rag_context: str = "",
         chat_history: list[tuple[str, str]] | None = None,
         ui_mode: str = "interview",
         coding_language: str | None = None,
@@ -560,7 +672,16 @@ class OpenRouterBrain:
         approach = approach_style or self.dsa_approach
         exp_style = explain_style or self.explain_style
 
+        if ui_mode == "interview" and not force_coding_mode and self.is_logistics_only(latest_question):
+            quick_note = (
+                "## 💬 Quick Spoken Reply (Interviewer Coordination)\n"
+                "- **Say naturally:** *\"Sure, opening it right now — please go ahead!\"*"
+            )
+            on_delta(quick_note)
+            return quick_note
+
         has_prior = bool(chat_history)
+        effective_history = chat_history
         detected = self.classify_prompt(latest_question)
         if ui_mode == "dsa" or force_coding_mode or detected == "coding":
             if detected == "review" and ui_mode != "dsa" and not has_prior:
@@ -571,6 +692,11 @@ class OpenRouterBrain:
                 effective_mode = "dsa"
         else:
             effective_mode = detected
+            # Isolate topic changes in spoken mode automatically even inside the SAME chat!
+            if has_prior and chat_history:
+                is_true_cross = self.is_spoken_cross_question(latest_question, chat_history[-1])
+                effective_history = chat_history[-2:] if is_true_cross else []
+                has_prior = is_true_cross
 
         if effective_mode == "dsa_cross":
             sys_prompt = self._build_dsa_cross_question_prompt(
@@ -586,7 +712,9 @@ class OpenRouterBrain:
             )
         else:
             sys_prompt = self._build_interview_system_prompt(
-                effective_mode, is_followup=has_prior
+                effective_mode,
+                is_followup=has_prior,
+                explain_style=exp_style,
             )
 
         is_heavy = effective_mode in {"dsa", "dsa_cross", "review"}
@@ -601,7 +729,8 @@ class OpenRouterBrain:
                 latest_question=latest_question,
                 earlier_context=earlier_context,
                 search_context=search_context,
-                chat_history=chat_history,
+                rag_context=rag_context,
+                chat_history=effective_history,
                 effective_mode=effective_mode,
                 coding_language=lang,
                 model_name=model,

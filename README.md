@@ -17,6 +17,9 @@ Real-time **DSA / LeetCode Master Panel + Live Interview Copilot** for **Google 
   - **Click & Type Anytime:** Click right inside the bottom input box (or press **`Ctrl+Shift+I`**) to type questions, cross-questions, or your own extra instructions (`Enter` to Send, `Shift+Enter` for newline).
   - **`📌 Pin Context`:** Add your own background context (e.g., *your resume/project stack, company name, or coding rules like "include `int main()`" / "no recursion"*) — stays pinned across all Voice, Clipboard, and Chat answers until cleared!
   - **`📋 + Clip`:** Type a quick note/constraint in the box and click **`📋 + Clip`** to solve your copied clipboard problem together with your custom note in 1 click!
+- **🧠 MongoDB Atlas + Hybrid Vector-BM25 RAG Memory (`🧠 Local RAG` / `🟢 Mongo RAG` button):**
+  - **Resume & Real Projects Grounding:** Paste your Resume text or `.pdf`/`.txt` path inside the stealth **`🧠 RAG`** drawer (or drop `resume.pdf` in the project folder). Behavioral & project questions (*"Tell me about yourself"*, *"How did you scale Redis in your project?"*) answer **100% grounded in YOUR real projects, stack & metrics**!
+  - **Meeting Tasks & Cross-PC Cloud Sync:** Add `MONGODB_URI` (`mongodb+srv://...`) in `.env` or directly inside the **`🧠 RAG`** drawer to sync your Resume chunks, Meeting Action Items, Pinned Context, and Past Q&As across all your PCs with `<3ms` Hot-RAM retrieval!
 - **💬 Multi-Chat Sessions (`＋ New Chat` / `Ctrl+Shift+N`):**
   - Open unlimited clean chats (`Chat 1`, `Chat 2`, `Chat 3`...) for each new LeetCode question while keeping earlier problems saved in clickable tabs above!
   - Ask multi-turn follow-ups inside any chat (*"Optimize space to O(1)"*, *"Deeper Dry Run"*, *"What to Speak"*).

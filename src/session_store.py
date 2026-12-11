@@ -6,12 +6,13 @@ import time
 from dataclasses import dataclass, field
 
 DSA_LANGUAGES: list[str] = [
+    "JavaScript",
+    "TypeScript",
+    "React/TS",
+    "PHP",
     "C++",
     "Python",
     "Java",
-    "JavaScript",
-    "TypeScript",
-    "Go",
 ]
 
 DSA_APPROACHES: list[str] = [
@@ -231,18 +232,20 @@ class ChatSessionManager:
             return []
 
         selected_indices: set[int] = set()
-        # 1. Always pin root problem & answer
-        selected_indices.add(completed[0][0])
-
-        # 2. Always pin the most recent turn that produced a code block (in case user updated code in Turn 2)
-        for idx, t in reversed(completed):
-            if "```" in t.answer:
+        if sess.mode == "dsa":
+            # In DSA coding mode, pin Turn 0 (root problem) + latest code block + last 3 turns
+            selected_indices.add(completed[0][0])
+            for idx, t in reversed(completed):
+                if "```" in t.answer:
+                    selected_indices.add(idx)
+                    break
+            for idx, _ in completed[-3:]:
                 selected_indices.add(idx)
-                break
-
-        # 3. Include the latest 4 completed turns for seamless back-and-forth cross-questioning
-        for idx, _ in completed[-4:]:
-            selected_indices.add(idx)
+        else:
+            # In Spoken Interview mode, ONLY keep the last 2 turns so cross-questions have immediate
+            # context while topic changes in the same chat NEVER drag Turn 0 / old topics back in!
+            for idx, _ in completed[-2:]:
+                selected_indices.add(idx)
 
         ordered = [(t.question, t.answer) for idx, t in completed if idx in selected_indices]
         return ordered

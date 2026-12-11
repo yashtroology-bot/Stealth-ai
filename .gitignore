@@ -4,5 +4,8 @@ __pycache__/
 *.pyc
 *.pyo
 *.wav
+*.pdf
 logs/
+data/
+resume*.txt
 .DS_Store

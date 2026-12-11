@@ -73,7 +73,7 @@ class Settings:
             m.strip()
             for m in os.getenv(
                 "GROQ_LLM_MODELS",
-                "openai/gpt-oss-120b,qwen/qwen3.8-27b",
+                "openai/gpt-oss-120b,qwen/qwen3.8-27b,openai/gpt-oss-20b",
             ).split(",")
             if m.strip()
         ]
@@ -90,6 +90,16 @@ class Settings:
     )
     enable_web_search: bool = field(
         default_factory=lambda: _env_bool("ENABLE_WEB_SEARCH", True)
+    )
+
+    mongodb_uri: str = field(
+        default_factory=lambda: os.getenv("MONGODB_URI", "").strip()
+    )
+    mongodb_db_name: str = field(
+        default_factory=lambda: os.getenv("MONGODB_DB_NAME", "stealth_meeting_ai").strip()
+    )
+    enable_rag_memory: bool = field(
+        default_factory=lambda: _env_bool("ENABLE_RAG_MEMORY", True)
     )
 
     candidate_role: str = field(
@@ -149,6 +159,43 @@ class Settings:
         return bool(
             self.groq_api_key and "your-free-groq-key" not in self.groq_api_key
         )
+
+    @property
+    def has_valid_mongodb_uri(self) -> bool:
+        return bool(
+            self.mongodb_uri
+            and self.mongodb_uri.startswith(("mongodb://", "mongodb+srv://"))
+            and "<password>" not in self.mongodb_uri
+            and "your-mongodb-uri" not in self.mongodb_uri
+        )
+
+
+def save_env_variable(key: str, value: str) -> None:
+    """Safely updates or appends a single key=value pair in `.env` without touching other keys."""
+    clean_val = value.strip()
+    lines: list[str] = []
+    if ENV_PATH.exists():
+        lines = ENV_PATH.read_text(encoding="utf-8").splitlines()
+
+    updated = False
+    new_lines: list[str] = []
+    for ln in lines:
+        stripped = ln.strip()
+        if not stripped.startswith("#") and "=" in stripped:
+            k = stripped.split("=", 1)[0].strip()
+            if k == key:
+                new_lines.append(f"{key}={clean_val}")
+                updated = True
+                continue
+        new_lines.append(ln)
+
+    if not updated:
+        if new_lines and new_lines[-1].strip():
+            new_lines.append("")
+        new_lines.append(f"{key}={clean_val}")
+
+    ENV_PATH.write_text("\n".join(new_lines) + "\n", encoding="utf-8")
+    os.environ[key] = clean_val
 
 
 def load_settings() -> Settings:

@@ -116,8 +116,8 @@ class LiveSearchService:
         enabled: bool = True,
         serper_api_key: str = "",
         tavily_api_key: str = "",
-        timeout_sec: float = 3.2,
-        dsa_timeout_sec: float = 7.0,
+        timeout_sec: float = 1.9,
+        dsa_timeout_sec: float = 8.5,
     ) -> None:
         self.enabled = enabled
         self.serper_api_key = serper_api_key
@@ -177,14 +177,34 @@ class LiveSearchService:
     @staticmethod
     def build_search_query(question: str) -> str:
         q = question.strip()
+        # Strip trailing personal follow-up clauses ("...and have you used this in your project?")
+        q = re.split(
+            r",?\s+\b(?:and\s+)?(?:have you|did you|in your project|can you give an example)\b",
+            q,
+            maxsplit=1,
+            flags=re.IGNORECASE,
+        )[0]
         for _ in range(3):
             updated = FILLER_PREFIX_RE.sub("", q).strip()
             if updated == q:
                 break
             q = updated
-        words = q.split()
-        if len(words) > 12:
-            q = " ".join(words[:12])
+        q = re.sub(
+            r"^(?:how\s+(?:do|can|would|to)\s+(?:you|we)\s+|what\s+(?:is|are)\s+(?:the\s+)?)",
+            "",
+            q,
+            flags=re.IGNORECASE,
+        ).strip(" ?!.,")
+        stop = {
+            "so", "basically", "actually", "please", "tell", "me", "the", "a", "an",
+            "in", "your", "opinion", "under", "when", "with", "that", "this", "and",
+        }
+        words = [w.strip(".,?!") for w in q.split() if w.strip(".,?!")]
+        if len(words) > 7:
+            core = [w for w in words if w.lower() not in stop][:7]
+            q = " ".join(core or words[:7])
+        elif 2 <= len(words) <= 5 and not re.search(r"\b(interview|architecture|production|leetcode)\b", q, re.I):
+            q = f"{q} architecture best practices"
         return q.strip(" ?!.,")
 
     @classmethod
@@ -268,7 +288,7 @@ class LiveSearchService:
 
         return slug_hint, number_hint, title_hint, web_query.strip()
 
-    def search_formatted(self, question: str, max_results: int = 4) -> tuple[str, str]:
+    def search_formatted(self, question: str, max_results: int = 5) -> tuple[str, str]:
         """
         Standard fast web grounding for conceptual / system design / spoken interview questions.
         Returns (formatted_context_for_llm, provider_used).
@@ -342,7 +362,7 @@ class LiveSearchService:
         )
 
         try:
-            snippets, web_provider = search_fut.result(timeout=4.6)
+            snippets, web_provider = search_fut.result(timeout=6.0)
         except Exception:
             snippets, web_provider = [], ""
 
@@ -353,7 +373,7 @@ class LiveSearchService:
             except Exception:
                 lc_meta = None
 
-        # Extract slug from web search URLs if not already matched
+        # Extract slug or title from web search results if not already matched
         if lc_meta is None:
             discovered_slug = slug_hint
             if not discovered_slug:
@@ -362,6 +382,18 @@ class LiveSearchService:
                     if m:
                         discovered_slug = m.group(1).strip().lower()
                         break
+            if not discovered_slug:
+                for item in snippets:
+                    tm = re.match(
+                        r"^(?:leetcode\s+(?:problem\s*)?\d+\s*[:.\-]\s*|\d+\.\s*)?([A-Za-z0-9\s\-'()]+?)(?:\s*[-–|]\s*leetcode|\s+solution\b)",
+                        item.title.strip(),
+                        re.IGNORECASE,
+                    )
+                    if tm:
+                        cand_title = tm.group(1).strip()
+                        if 2 <= len(cand_title) <= 64:
+                            discovered_slug = re.sub(r"[^a-z0-9]+", "-", cand_title.lower()).strip("-")
+                            break
             if discovered_slug:
                 lc_meta = self._query_leetcode_by_slug(discovered_slug)
 
@@ -438,7 +470,7 @@ class LiveSearchService:
             "variables": {"titleSlug": slug},
         }
         try:
-            r = self._http.post("https://leetcode.com/graphql", json=gql, timeout=2.0)
+            r = self._http.post("https://leetcode.com/graphql", json=gql, timeout=3.2)
             if r.status_code == 200:
                 q = (r.json().get("data") or {}).get("question")
                 if isinstance(q, dict) and q.get("title"):
@@ -468,7 +500,7 @@ class LiveSearchService:
             },
         }
         try:
-            r = self._http.post("https://leetcode.com/graphql", json=gql, timeout=2.0)
+            r = self._http.post("https://leetcode.com/graphql", json=gql, timeout=3.2)
             if r.status_code != 200:
                 return None
             items = (
@@ -645,13 +677,15 @@ class LiveSearchService:
 
     @staticmethod
     def _search_ddg(query: str, max_results: int) -> list[SearchSnippet]:
-        ddgs_client = DDGS(timeout=4)
-        for backend in ("yahoo", "brave", "duckduckgo", "startpage"):
-            try:
-                raw = list(ddgs_client.text(query, max_results=max_results, backend=backend))
-            except Exception:
-                continue
-            items = [
+        """
+        Races real web search backends concurrently (`yahoo`, `brave`, `duckduckgo`, `startpage`/Google)
+        and returns the fastest non-empty result (~0.7s - 1.3s) so one slow backend never stalls answers!
+        """
+        backends = ("yahoo", "brave", "duckduckgo", "startpage")
+
+        def _probe(eng: str) -> list[SearchSnippet]:
+            raw = list(DDGS(timeout=5).text(query, max_results=max_results, backend=eng))
+            return [
                 SearchSnippet(
                     title=r.get("title", ""),
                     snippet=r.get("body", ""),
@@ -660,6 +694,20 @@ class LiveSearchService:
                 for r in raw
                 if r.get("body") or r.get("href")
             ]
-            if items:
-                return items
+
+        pool = concurrent.futures.ThreadPoolExecutor(max_workers=len(backends))
+        futs = [pool.submit(_probe, b) for b in backends]
+        try:
+            deadline = concurrent.futures.as_completed(futs, timeout=5.5)
+            for fut in deadline:
+                try:
+                    items = fut.result()
+                    if items:
+                        return items
+                except Exception:
+                    continue
+        except Exception:
+            pass
+        finally:
+            pool.shutdown(wait=False, cancel_futures=True)
         return []

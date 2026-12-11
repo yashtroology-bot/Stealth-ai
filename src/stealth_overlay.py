@@ -16,6 +16,7 @@ from PyQt6.QtWidgets import (
     QFrame,
     QHBoxLayout,
     QLabel,
+    QLineEdit,
     QPlainTextEdit,
     QPushButton,
     QScrollArea,
@@ -191,6 +192,18 @@ class UiBridge(QObject):
     track_changed = pyqtSignal(str)
     sessions_updated = pyqtSignal()
     problem_badge_changed = pyqtSignal(str)
+    rag_badge_changed = pyqtSignal(str, bool)
+
+
+class FocusLineEdit(QLineEdit):
+    """Single-line stealth input that enables Win32 keyboard focus when clicked."""
+
+    clicked_to_focus = pyqtSignal()
+
+    def mousePressEvent(self, event: QMouseEvent) -> None:
+        if event.button() == Qt.MouseButton.LeftButton:
+            self.clicked_to_focus.emit()
+        super().mousePressEvent(event)
 
 
 class PromptTextBox(QPlainTextEdit):
@@ -305,8 +318,14 @@ def _highlight_code_html(raw_code: str) -> str:
 
 
 def _detect_section_anchor(heading_text: str) -> tuple[str, str, str]:
-    """Returns `(anchor_name, border_color, bg_color)` for DSA section headings."""
+    """Returns `(anchor_name, border_color, bg_color)` for DSA & Interview section headings."""
     low = re.sub(r"[\u2010-\u2015]", "-", heading_text.lower())
+    if "what to say" in low or "quick spoken" in low or "direct answer" in low:
+        return "sec-intuition", "#34d399", "rgba(6, 95, 70, 0.52)"
+    if "key points" in low:
+        return "sec-steps", "#38bdf8", "rgba(12, 74, 110, 0.44)"
+    if "hinglish" in low:
+        return "sec-hinglish", "#f59e0b", "rgba(120, 53, 15, 0.44)"
     if "intuition" in low or "approach" in low or "problem" in low:
         return "sec-intuition", "#10b981", "rgba(6, 78, 59, 0.42)"
     if "step-by-step algorithm" in low or ("step" in low and "dry" not in low):
@@ -410,7 +429,7 @@ def markdown_to_hud_html(md_text: str, font_size_px: int = 14) -> str:
         final_html = final_html.replace(f"@@CODEBLOCK_{idx}@@", block_html)
 
     return (
-        f"<div style='font-size:{font_size_px}px;line-height:1.5;color:#f1f5f9;'>"
+        f"<div style='font-size:{font_size_px}px;line-height:1.58;color:#f8fafc;'>"
         f"{final_html}</div>"
     )
 
@@ -422,8 +441,9 @@ def render_session_html(
     selected_lang: str,
     selected_approach: str,
     explain_style: str,
-    font_size_px: int = 14,
+    font_size_px: int = 15,
     streaming_placeholder: bool = False,
+    focused_turn_index: int | None = None,
 ) -> str:
     if session is None or not session.turns:
         if ui_mode == "dsa":
@@ -446,21 +466,31 @@ def render_session_html(
 
     blocks: list[str] = []
     total = len(session.turns)
-    for idx, turn in enumerate(session.turns):
+
+    # Clean Single-Turn Focus View: By default show ONLY the active/focused turn so old
+    # questions never pile up or force scrolling during a live interview!
+    target_idx = (
+        max(0, min(total - 1, focused_turn_index))
+        if focused_turn_index is not None
+        else (total - 1)
+    )
+    visible_pairs = [(target_idx, session.turns[target_idx])]
+
+    for idx, turn in visible_pairs:
         is_last = idx == total - 1
         q_preview = html.escape(turn.question.strip())
-        if len(q_preview) > 260:
-            q_preview = q_preview[:257] + "..."
+        if len(q_preview) > 240:
+            q_preview = q_preview[:237] + "..."
         q_preview = q_preview.replace("\n", " ")
 
-        turn_label = "Problem" if idx == 0 else f"🔗 Cross-Question #{idx}"
+        turn_label = f"Q{idx + 1} of {total}" if total > 1 else "Question"
         meta_pills: list[str] = []
         if turn.matched_badge:
             meta_pills.append(
                 f"<span style='background:#78350f;color:#fde68a;padding:1px 7px;border-radius:999px;"
                 f"font-size:11px;font-weight:bold;'>🏆 {html.escape(turn.matched_badge)}</span>"
             )
-        if ui_mode == "dsa" or turn.language:
+        if ui_mode == "dsa":
             meta_pills.append(
                 f"<span style='background:#0c4a6e;color:#bae6fd;padding:1px 7px;border-radius:999px;"
                 f"font-size:11px;'>{html.escape(turn.language)} • {html.escape(turn.approach)}</span>"
@@ -471,31 +501,30 @@ def render_session_html(
             )
 
         pills_html = " ".join(meta_pills)
-        latest_anchor = "<a name='turn-latest'></a>" if is_last else ""
 
         q_card = (
-            f"{latest_anchor}"
-            f"<div style='margin:{'2px' if idx == 0 else '14px'} 0 6px 0;padding:6px 10px;"
-            f"background:rgba(15,23,42,0.92);border:1px solid #1e293b;border-left:3px solid #38bdf8;border-radius:6px;'>"
+            f"<div style='margin:0 0 8px 0;padding:6px 10px;"
+            f"background:rgba(15,23,42,0.95);border:1px solid #1e293b;border-left:4px solid #38bdf8;border-radius:6px;'>"
             f"<div style='margin-bottom:2px;'>"
             f"<span style='color:#38bdf8;font-weight:bold;font-size:12px;'>{turn_label}:</span> "
             f"{pills_html}</div>"
-            f"<div style='color:#cbd5e1;font-size:{max(12, font_size_px - 1)}px;'>{q_preview}</div>"
+            f"<div style='color:#e2e8f0;font-size:{max(12, font_size_px - 1)}px;'>{q_preview}</div>"
             f"</div>"
         )
 
         if not turn.answer.strip() and is_last and streaming_placeholder:
+            wait_msg = (
+                "🔍 Matching LeetCode Solution → Generating Intuition, Steps, Code & Dry Run..."
+                if ui_mode == "dsa"
+                else "⚡ Preparing simple, natural spoken answer..."
+            )
             ans_html = (
-                "<div style='padding:10px;color:#38bdf8;font-size:13px;'>"
-                "🔍 Searching Google & Official LeetCode Solutions → Generating Intuition, Step-by-Step, Optimal Code & Dry Run..."
-                "</div>"
+                f"<div style='padding:12px;color:#38bdf8;font-size:14px;font-weight:bold;'>{wait_msg}</div>"
             )
         else:
             ans_html = markdown_to_hud_html(turn.answer, font_size_px=font_size_px)
 
         blocks.append(q_card + ans_html)
-        if not is_last:
-            blocks.append("<hr style='border:0;border-top:1px solid #1e293b;margin:12px 0;'/>")
 
     return "".join(blocks)
 
@@ -511,13 +540,13 @@ class StealthOverlayWindow(QWidget):
         1-Click `📋 Copy Code`, Wide/Normal Toggle, and Corner Drag-Resize!
     """
 
-    DSA_DEFAULT_WIDTH = 980
-    DSA_DEFAULT_HEIGHT = 680
-    DSA_WIDE_WIDTH = 1140
-    DSA_WIDE_HEIGHT = 780
+    DSA_DEFAULT_WIDTH = 1000
+    DSA_DEFAULT_HEIGHT = 700
+    DSA_WIDE_WIDTH = 1160
+    DSA_WIDE_HEIGHT = 800
 
-    INTERVIEW_WIDTH = 910
-    INTERVIEW_HEIGHT = 460
+    INTERVIEW_WIDTH = 950
+    INTERVIEW_HEIGHT = 590
 
     INPUT_EXTRA_HEIGHT = 54
     COLLAPSED_HEIGHT = 46
@@ -544,6 +573,11 @@ class StealthOverlayWindow(QWidget):
         on_change_explain_style: Callable[[str], None] | None = None,
         on_change_custom_context: Callable[[str], None] | None = None,
         on_set_custom_context: Callable[[str], None] | None = None,
+        on_connect_mongodb: Callable[[str], None] | None = None,
+        on_ingest_resume: Callable[[str], None] | None = None,
+        on_add_rag_note: Callable[[str], None] | None = None,
+        on_preview_rag: Callable[[], None] | None = None,
+        on_clear_resume: Callable[[], None] | None = None,
         on_copy_code: Callable[[], tuple[str, str]] | None = None,
         get_active_session: Callable[[], ChatSession | None] | None = None,
         get_sessions_summary: Callable[[], list[dict[str, object]]] | None = None,
@@ -554,6 +588,8 @@ class StealthOverlayWindow(QWidget):
         initial_language: str = "C++",
         initial_explain_style: str = "English",
         initial_custom_context: str = "",
+        initial_mongodb_uri: str = "",
+        initial_rag_badge: str = "🧠 Local RAG",
     ) -> None:
         super().__init__(None)
         self._on_primary_action = on_primary_action
@@ -575,6 +611,11 @@ class StealthOverlayWindow(QWidget):
         self._on_change_custom_context = (
             on_set_custom_context or on_change_custom_context or (lambda _c: None)
         )
+        self._on_connect_mongodb = on_connect_mongodb or (lambda _u: None)
+        self._on_ingest_resume = on_ingest_resume or (lambda _r: None)
+        self._on_add_rag_note = on_add_rag_note or (lambda _n: None)
+        self._on_preview_rag = on_preview_rag or (lambda: None)
+        self._on_clear_resume = on_clear_resume or (lambda: None)
         self._on_copy_code = on_copy_code
         self._get_active_session = get_active_session
         self._get_sessions_summary = get_sessions_summary
@@ -588,13 +629,17 @@ class StealthOverlayWindow(QWidget):
         self._explain_style = initial_explain_style if initial_explain_style in EXPLAIN_STYLES else "English"
 
         self._user_opacity = 0.95
-        self._font_size_px = 14
+        self._font_size_px = 15
+        self._focused_turn_idx: int | None = None
         self._wide_expanded = False
         self._custom_size: QSize | None = None
         self._hidden_by_user = False
         self._collapsed = False
         self._input_open = False  # True while keyboard typing focus is active
         self._input_tall = False
+        self._rag_drawer_open = False
+        self._initial_mongodb_uri = initial_mongodb_uri.strip()
+        self._initial_rag_badge = initial_rag_badge
         self._pinned_context = initial_custom_context.strip()
         self._ghost_clickthrough = False
         self._stealth_verified = False
@@ -829,6 +874,31 @@ class StealthOverlayWindow(QWidget):
         self.tabs_layout.addStretch(1)
         self.tabs_scroll.setWidget(self.tabs_container)
 
+        self.prev_turn_btn = self._make_btn(
+            "◀",
+            btn_base + "QPushButton { background:rgba(30,41,59,200); color:#cbd5e1; padding:3px 7px; }",
+            "View previous answer in this chat",
+        )
+        self.prev_turn_btn.clicked.connect(lambda: self._step_turn(-1))
+
+        self.turn_counter_lbl = QLabel("0/0")
+        self.turn_counter_lbl.setFont(QFont("Segoe UI", 8, QFont.Weight.Bold))
+        self.turn_counter_lbl.setStyleSheet("color:#94a3b8; padding:0 3px; border:none; background:transparent;")
+
+        self.next_turn_btn = self._make_btn(
+            "▶",
+            btn_base + "QPushButton { background:rgba(30,41,59,200); color:#cbd5e1; padding:3px 7px; }",
+            "View next / latest answer in this chat",
+        )
+        self.next_turn_btn.clicked.connect(lambda: self._step_turn(+1))
+
+        self.iv_explain_btn = self._make_btn(
+            f"🗣 {self._explain_style}",
+            btn_base + "QPushButton { background:rgba(88,28,135,205); color:#f3e8ff; }",
+            "Toggle English only vs English + Quick Hinglish meaning!",
+        )
+        self.iv_explain_btn.clicked.connect(self._toggle_explain_style)
+
         self.memory_badge = QLabel("○ Fresh Chat")
         self.memory_badge.setFont(QFont("Segoe UI", 8, QFont.Weight.Bold))
         self.memory_badge.setToolTip(
@@ -837,6 +907,13 @@ class StealthOverlayWindow(QWidget):
         self.memory_badge.setStyleSheet(
             "color:#94a3b8; background:rgba(30,41,59,190); padding:2px 8px; border-radius:8px; border:1px solid rgba(71,85,105,120);"
         )
+
+        self.rag_btn = self._make_btn(
+            self._initial_rag_badge,
+            btn_base + "QPushButton { background:rgba(30,58,138,215); color:#dbeafe; }",
+            "Open MongoDB + Resume & Meeting Task RAG Manager (100% Screen-Share Invisible)",
+        )
+        self.rag_btn.clicked.connect(self._toggle_rag_drawer)
 
         self.track_btn = self._make_btn(
             "Role: ALL 3",
@@ -861,11 +938,138 @@ class StealthOverlayWindow(QWidget):
 
         chat_bar.addWidget(self.new_chat_btn)
         chat_bar.addWidget(self.tabs_scroll, stretch=1)
+        chat_bar.addWidget(self.prev_turn_btn)
+        chat_bar.addWidget(self.turn_counter_lbl)
+        chat_bar.addWidget(self.next_turn_btn)
+        chat_bar.addWidget(self.iv_explain_btn)
         chat_bar.addWidget(self.memory_badge)
+        chat_bar.addWidget(self.rag_btn)
         chat_bar.addWidget(self.track_btn)
         chat_bar.addWidget(self.mode_btn)
         chat_bar.addWidget(self.clear_btn)
         card_layout.addWidget(self.chat_bar_frame)
+
+        # ====================================================================
+        # ROW 2B: Collapsible MongoDB Atlas + Resume & Meeting Task RAG Drawer
+        # ====================================================================
+        self.rag_drawer_frame = QFrame(self.card)
+        self.rag_drawer_frame.setVisible(False)
+        self.rag_drawer_frame.setStyleSheet(
+            "QFrame { background:rgba(15,23,42,238); border:1px solid rgba(52,211,153,125); border-radius:8px; }"
+        )
+        rag_lay = QVBoxLayout(self.rag_drawer_frame)
+        rag_lay.setContentsMargins(8, 6, 8, 6)
+        rag_lay.setSpacing(5)
+
+        mongo_row = QHBoxLayout()
+        mongo_row.setSpacing(6)
+        mongo_lbl = QLabel("🗄 MongoDB URI:")
+        mongo_lbl.setFont(QFont("Segoe UI", 8, QFont.Weight.Bold))
+        mongo_lbl.setStyleSheet("color:#6ee7b7; border:none; background:transparent;")
+
+        self.mongo_uri_input = FocusLineEdit(self.rag_drawer_frame)
+        self.mongo_uri_input.setPlaceholderText(
+            "Paste MongoDB Atlas URI (mongodb+srv://user:pass@cluster.mongodb.net/...) to sync Resume & Chats across PCs"
+        )
+        if self._initial_mongodb_uri:
+            self.mongo_uri_input.setText(self._initial_mongodb_uri)
+        self.mongo_uri_input.setEchoMode(QLineEdit.EchoMode.PasswordEchoOnEdit)
+        self.mongo_uri_input.setStyleSheet(
+            "QLineEdit { background:#020617; color:#e2e8f0; border:1px solid #334155; "
+            "border-radius:5px; padding:3px 7px; font-family:Consolas,monospace; font-size:11px; }"
+        )
+        self.mongo_uri_input.clicked_to_focus.connect(lambda: self._focus_widget_for_typing(self.mongo_uri_input))
+
+        connect_mongo_btn = self._make_btn(
+            "🔗 Connect & Save",
+            btn_base + "QPushButton { background:rgba(5,150,105,230); color:#ffffff; }",
+            "Save MONGODB_URI to .env, connect to MongoDB Atlas, and sync all RAG memory!",
+        )
+        connect_mongo_btn.clicked.connect(self._handle_connect_mongodb)
+
+        close_rag_btn = self._make_btn(
+            "Hide ▲",
+            btn_base + "QPushButton { background:rgba(30,41,59,210); color:#94a3b8; }",
+            "Close RAG Manager drawer",
+        )
+        close_rag_btn.clicked.connect(self._toggle_rag_drawer)
+
+        mongo_row.addWidget(mongo_lbl)
+        mongo_row.addWidget(self.mongo_uri_input, stretch=1)
+        mongo_row.addWidget(connect_mongo_btn)
+        mongo_row.addWidget(close_rag_btn)
+        rag_lay.addLayout(mongo_row)
+
+        resume_row = QHBoxLayout()
+        resume_row.setSpacing(6)
+
+        self.rag_text_box = PromptTextBox(self.rag_drawer_frame)
+        self.rag_text_box.setPlaceholderText(
+            "📄 Paste your FULL Resume text here (or file path like C:\\Users\\...\\resume.pdf) & click [Index Resume], "
+            "OR type an ongoing Meeting Task / Project Note & click [Save Task]..."
+        )
+        self.rag_text_box.setFixedHeight(78)
+        self.rag_text_box.setStyleSheet(
+            "QPlainTextEdit { background:#020617; color:#f8fafc; border:1px solid #334155; "
+            "border-radius:6px; padding:4px 7px; font-family:Consolas,'Segoe UI',monospace; font-size:11px; }"
+        )
+        self.rag_text_box.clicked_to_focus.connect(lambda: self._focus_widget_for_typing(self.rag_text_box))
+
+        rag_btns_col = QVBoxLayout()
+        rag_btns_col.setSpacing(4)
+
+        r_top = QHBoxLayout()
+        r_top.setSpacing(4)
+        idx_resume_btn = self._make_btn(
+            "📄 Index Resume",
+            btn_base + "QPushButton { background:rgba(2,132,199,235); color:#ffffff; }",
+            "Chunk, vectorize & save Resume (text or .pdf/.txt path) into Hot RAM + MongoDB!",
+        )
+        idx_resume_btn.clicked.connect(self._handle_index_resume)
+
+        add_task_btn = self._make_btn(
+            "📌 Save Task/Note",
+            btn_base + "QPushButton { background:rgba(109,40,217,225); color:#f5f3ff; }",
+            "Save meeting action item, sprint task, or project note to MongoDB RAG!",
+        )
+        add_task_btn.clicked.connect(self._handle_save_rag_task)
+        r_top.addWidget(idx_resume_btn)
+        r_top.addWidget(add_task_btn)
+
+        r_bot = QHBoxLayout()
+        r_bot.setSpacing(4)
+        paste_rag_btn = self._make_btn(
+            "Paste Clip",
+            btn_base + "QPushButton { background:rgba(51,65,85,215); color:#e2e8f0; }",
+            "Paste clipboard into Resume/Task box",
+        )
+        paste_rag_btn.clicked.connect(self._paste_into_rag_box)
+
+        preview_rag_btn = self._make_btn(
+            "👁 View Memory",
+            btn_base + "QPushButton { background:rgba(15,118,110,215); color:#ccfbf1; }",
+            "Preview indexed Resume chunks, saved Tasks, and MongoDB sync status",
+        )
+        preview_rag_btn.clicked.connect(self._on_preview_rag)
+
+        clr_resume_btn = self._make_btn(
+            "🗑 Reset Resume",
+            btn_base + "QPushButton { background:rgba(127,29,29,205); color:#fecaca; }",
+            "Delete indexed resume chunks",
+        )
+        clr_resume_btn.clicked.connect(self._on_clear_resume)
+
+        r_bot.addWidget(paste_rag_btn)
+        r_bot.addWidget(preview_rag_btn)
+        r_bot.addWidget(clr_resume_btn)
+
+        rag_btns_col.addLayout(r_top)
+        rag_btns_col.addLayout(r_bot)
+
+        resume_row.addWidget(self.rag_text_box, stretch=1)
+        resume_row.addLayout(rag_btns_col)
+        rag_lay.addLayout(resume_row)
+        card_layout.addWidget(self.rag_drawer_frame)
 
         # ====================================================================
         # ROW 3: Dedicated DSA Controls (Language Pills, Approach, Explain, Copy Code)
@@ -884,11 +1088,13 @@ class StealthOverlayWindow(QWidget):
         dsa_bar.addWidget(lang_lbl)
 
         short_labels = {
+            "JavaScript": "JS",
+            "TypeScript": "TS",
+            "React/TS": "React/TS",
+            "PHP": "PHP",
             "C++": "C++",
             "Python": "Python",
             "Java": "Java",
-            "JavaScript": "JS",
-            "TypeScript": "TS",
             "Go": "Go",
         }
         for lang in DSA_LANGUAGES:
@@ -1266,6 +1472,8 @@ class StealthOverlayWindow(QWidget):
 
         if self._input_tall:
             base_h += self.INPUT_EXTRA_HEIGHT
+        if self._rag_drawer_open:
+            base_h += 132
 
         return min(max(self.MIN_PANEL_WIDTH, base_w), max_w), min(max(self.MIN_PANEL_HEIGHT, base_h), max_h)
 
@@ -1288,10 +1496,12 @@ class StealthOverlayWindow(QWidget):
         is_dsa = self._ui_mode == "dsa"
         if not self._collapsed:
             self.chat_bar_frame.setVisible(True)
+            self.rag_drawer_frame.setVisible(self._rag_drawer_open)
             self.dsa_toolbar_frame.setVisible(is_dsa)
             self.jump_bar_frame.setVisible(is_dsa)
-            self.interview_subbar.setVisible(not is_dsa)
+            self.interview_subbar.setVisible(False)  # Question is shown cleanly inside the viewport card!
             self.track_btn.setVisible(not is_dsa)
+            self.iv_explain_btn.setVisible(not is_dsa)
             self.answer_view.setVisible(True)
             self.pinned_context_frame.setVisible(bool(self._pinned_context))
             self.input_panel.setVisible(True)
@@ -1382,8 +1592,37 @@ class StealthOverlayWindow(QWidget):
     def _toggle_explain_style(self) -> None:
         self._explain_style = "Hinglish" if self._explain_style == "English" else "English"
         self.explain_btn.setText(f"🗣 {self._explain_style}")
+        if hasattr(self, "iv_explain_btn"):
+            self.iv_explain_btn.setText(f"🗣 {self._explain_style}")
         self._on_change_explain_style(self._explain_style)
         self._flush_viewport_render()
+
+    def _step_turn(self, delta: int) -> None:
+        active_sess = self._get_active_session() if self._get_active_session else None
+        if active_sess is None or not active_sess.turns:
+            return
+        total = len(active_sess.turns)
+        cur = (total - 1) if self._focused_turn_idx is None else self._focused_turn_idx
+        nxt = max(0, min(total - 1, cur + delta))
+        self._focused_turn_idx = None if nxt == (total - 1) else nxt
+        self._update_turn_nav_labels()
+        self._flush_viewport_render()
+        self.answer_view.verticalScrollBar().setValue(0)
+
+    def _update_turn_nav_labels(self) -> None:
+        if not hasattr(self, "turn_counter_lbl"):
+            return
+        active_sess = self._get_active_session() if self._get_active_session else None
+        total = len(active_sess.turns) if active_sess else 0
+        if total == 0:
+            self.turn_counter_lbl.setText("0/0")
+            self.prev_turn_btn.setEnabled(False)
+            self.next_turn_btn.setEnabled(False)
+            return
+        cur = (total - 1) if self._focused_turn_idx is None else min(total - 1, self._focused_turn_idx)
+        self.turn_counter_lbl.setText(f"{cur + 1}/{total}")
+        self.prev_turn_btn.setEnabled(cur > 0)
+        self.next_turn_btn.setEnabled(cur < total - 1)
 
     def _adjust_font_size(self, delta: int) -> None:
         self._font_size_px = max(11, min(19, self._font_size_px + delta))
@@ -1679,6 +1918,77 @@ class StealthOverlayWindow(QWidget):
             return
         self._on_submit_text(prompt_text)
 
+    def _focus_widget_for_typing(self, widget: QWidget) -> None:
+        if self._collapsed:
+            self._toggle_collapse()
+        if not self._input_open:
+            self._input_open = True
+            saved_pos = self.pos()
+            self._init_window_flags(allow_keyboard_focus=True)
+            self.move(saved_pos)
+            self.show()
+            self.apply_win32_stealth()
+        if USER32 is not None:
+            USER32.SetForegroundWindow(int(self.winId()))
+        self.activateWindow()
+        widget.setFocus()
+
+    def _toggle_rag_drawer(self) -> None:
+        if self._collapsed:
+            self._toggle_collapse()
+        self._rag_drawer_open = not self._rag_drawer_open
+        self.rag_drawer_frame.setVisible(self._rag_drawer_open)
+        if not self._rag_drawer_open and self._input_open:
+            self._release_typing_focus()
+        self._recompute_height()
+
+    def _paste_into_rag_box(self) -> None:
+        clip_text = (QApplication.clipboard().text() or "").strip()
+        if clip_text:
+            self._focus_widget_for_typing(self.rag_text_box)
+            self.rag_text_box.setPlainText(clip_text)
+
+    def _handle_connect_mongodb(self) -> None:
+        uri = self.mongo_uri_input.text().strip()
+        if not uri:
+            self.set_status("Paste your mongodb+srv://... URI first!")
+            return
+        self._release_typing_focus()
+        self._on_connect_mongodb(uri)
+
+    def _handle_index_resume(self) -> None:
+        raw = self.rag_text_box.toPlainText().strip()
+        if not raw:
+            self.set_status("Paste your Resume text (or PDF/TXT path) in the RAG box first!")
+            return
+        self.rag_text_box.clear()
+        self._release_typing_focus()
+        self._on_ingest_resume(raw)
+
+    def _handle_save_rag_task(self) -> None:
+        raw = self.rag_text_box.toPlainText().strip()
+        if not raw:
+            self.set_status("Type a meeting task or project note in the RAG box first!")
+            return
+        self.rag_text_box.clear()
+        self._release_typing_focus()
+        self._on_add_rag_note(raw)
+
+    def set_rag_badge(self, label: str, mongo_connected: bool) -> None:
+        btn_base = (
+            "QPushButton { padding:4px 9px; border-radius:6px; border:1px solid rgba(148,163,184,75); }"
+            "QPushButton:hover { border:1px solid #38bdf8; }"
+        )
+        if mongo_connected:
+            self.rag_btn.setStyleSheet(
+                btn_base + "QPushButton { background:rgba(6,95,70,225); color:#a7f3d0; border:1px solid rgba(52,211,153,150); }"
+            )
+        else:
+            self.rag_btn.setStyleSheet(
+                btn_base + "QPushButton { background:rgba(30,58,138,215); color:#dbeafe; }"
+            )
+        self.rag_btn.setText(label)
+
     def _activate_typing_focus(self) -> None:
         """Enables keyboard typing in the always-visible bottom box while keeping 100% screen-share stealth."""
         if self._collapsed:
@@ -1799,9 +2109,10 @@ class StealthOverlayWindow(QWidget):
 
         is_dsa = self._ui_mode == "dsa"
         self.chat_bar_frame.setVisible(not self._collapsed)
+        self.rag_drawer_frame.setVisible((not self._collapsed) and self._rag_drawer_open)
         self.dsa_toolbar_frame.setVisible((not self._collapsed) and is_dsa)
         self.jump_bar_frame.setVisible((not self._collapsed) and is_dsa)
-        self.interview_subbar.setVisible((not self._collapsed) and (not is_dsa))
+        self.interview_subbar.setVisible(False)
         self.answer_view.setVisible(not self._collapsed)
         self.pinned_context_frame.setVisible((not self._collapsed) and bool(self._pinned_context))
         self.input_panel.setVisible(not self._collapsed)
@@ -1950,6 +2261,7 @@ class StealthOverlayWindow(QWidget):
     def _flush_viewport_render(self) -> None:
         sb = self.answer_view.verticalScrollBar()
         saved_scroll = sb.value()
+        self._update_turn_nav_labels()
 
         active_sess = self._get_active_session() if self._get_active_session else None
         if active_sess is not None:
@@ -1961,6 +2273,7 @@ class StealthOverlayWindow(QWidget):
                 explain_style=self._explain_style,
                 font_size_px=self._font_size_px,
                 streaming_placeholder=self._is_streaming,
+                focused_turn_index=self._focused_turn_idx,
             )
         elif self._raw_answer:
             rendered = markdown_to_hud_html(self._raw_answer, font_size_px=self._font_size_px)
@@ -1980,14 +2293,12 @@ class StealthOverlayWindow(QWidget):
     def begin_answer(self, header_note: str = "") -> None:
         self._raw_answer = ""
         self._is_streaming = True
+        self._focused_turn_idx = None  # Always focus cleanly on the brand-new answer at scroll=0!
         if header_note:
             self.status_label.setText(header_note)
+        self.answer_view.verticalScrollBar().setValue(0)
         self.refresh_sessions_bar()
-        active_sess = self._get_active_session() if self._get_active_session else None
-        if active_sess and len(active_sess.turns) > 1:
-            self.answer_view.scrollToAnchor("turn-latest")
-        else:
-            self.answer_view.verticalScrollBar().setValue(0)
+        self.answer_view.verticalScrollBar().setValue(0)
 
     def append_answer_delta(self, delta: str) -> None:
         self._raw_answer += delta

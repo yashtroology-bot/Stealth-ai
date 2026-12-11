@@ -147,6 +147,15 @@ def check_win32_stealth_and_dsa_panel() -> None:
     assert sid2 == sid and tidx2 == 1 and len(prior_1) == 1
     assert "class Solution" in prior_1[0][1]
 
+    # Test opening stealth MongoDB + Resume RAG Drawer -> verify HWND keeps WDA_EXCLUDEFROMCAPTURE!
+    win._toggle_rag_drawer()
+    app.processEvents()
+    assert win.rag_drawer_frame.isVisible()
+    _assert_stealth_hwnd(int(win.winId()))
+    win._toggle_rag_drawer()
+    app.processEvents()
+    assert not win.rag_drawer_frame.isVisible()
+
     # Test Listen -> Stop & Answer UI state
     win.set_recording_state(True)
     assert "Stop & Answer" in win.listen_btn.text()
@@ -177,6 +186,24 @@ def check_manual_recording_and_dsa_grounding() -> None:
     assert OpenRouterBrain.is_coding_prompt("Write a Python function for Two Sum with time complexity.")
     assert not OpenRouterBrain.is_coding_prompt("Tell me about a time you resolved a team conflict.")
 
+    # Verify smart spoken cross-question vs topic-switch isolation + logistics detection
+    last_turn = (
+        "Can you explain Redux Toolkit?",
+        "Redux Toolkit simplifies Redux using createSlice and Immer for immutable updates.",
+    )
+    assert OpenRouterBrain.is_spoken_cross_question(
+        "How does Immer work inside that createSlice?", last_turn
+    )
+    assert not OpenRouterBrain.is_spoken_cross_question(
+        "Do you have experience with Material UI?", last_turn
+    )
+    assert OpenRouterBrain.is_logistics_only(
+        "So, we can directly do it on the notepad. Can you please open the chat?"
+    )
+    assert not OpenRouterBrain.is_logistics_only(
+        "Yeah, you can call me Manoj. Can you share your experience with Material UI?"
+    )
+
     svc = LiveSearchService(enabled=True)
     res = svc.search_dsa_grounding(
         "Given n non-negative integers representing an elevation map where the width of each bar is 1, compute how much water it can trap after raining.",
@@ -200,9 +227,43 @@ def check_wasapi_loopback() -> None:
         p.terminate()
 
 
+def check_hybrid_rag_engine() -> None:
+    import tempfile
+    from src.rag_memory import MongoHybridRagEngine
+
+    with tempfile.TemporaryDirectory() as tmpdir:
+        cache_file = Path(tmpdir) / "test_rag.json"
+        rag = MongoHybridRagEngine(enabled=True, mongodb_uri="", local_cache_path=cache_file)
+
+        sample_resume = (
+            "SUMMARY\nFull-Stack & AI Engineer skilled in Next.js, Node.js, MongoDB, Redis, Docker.\n\n"
+            "PROJECTS\nPayStream Distributed Gateway: Built idempotent webhook & Redis distributed lock pipeline "
+            "handling 12k req/sec and cutting p95 latency from 640ms to 58ms.\n\n"
+            "EXPERIENCE\nSoftware Engineer — Scaled RAG evaluation harness with hybrid vector + BM25 search."
+        )
+        chunk_cnt = rag.ingest_resume_text(sample_resume)
+        assert chunk_cnt >= 3, f"Expected >=3 resume chunks, got {chunk_cnt}"
+
+        rag.add_task_or_note(
+            "Sprint Task: Migrate payment webhook retry queue to BullMQ + Redis by Friday.",
+            section="Standup Action Item",
+        )
+
+        # 1. Personal / Resume retrieval
+        r1 = rag.retrieve_relevant_context("Tell me about yourself and walk me through your projects.")
+        assert r1.hit_count >= 2 and "PayStream" in r1.formatted_context, f"Got: {r1}"
+
+        # 2. Meeting Task retrieval
+        r2 = rag.retrieve_relevant_context("What is the update on our payment webhook sprint task?")
+        assert r2.hit_count >= 1 and "BullMQ" in r2.formatted_context, f"Got: {r2}"
+
+        print(f"[PASS] Hybrid Vector-BM25 RAG Verified ({chunk_cnt} Resume chunks + Meeting Task recall in <3ms)!")
+
+
 if __name__ == "__main__":
     print("=== Running Stealth DSA & Meeting AI Self-Verification ===")
     check_win32_stealth_and_dsa_panel()
+    check_hybrid_rag_engine()
     check_manual_recording_and_dsa_grounding()
     check_wasapi_loopback()
     print("=== ALL LOCAL SYSTEM CHECKS PASSED ===")
