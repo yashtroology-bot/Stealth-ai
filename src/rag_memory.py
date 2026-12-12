@@ -42,14 +42,23 @@ STOP_WORDS = {
 }
 
 PERSONAL_RESUME_QUERY_RE = re.compile(
-    r"(\btell me (a little |something )?about yourself\b|"
-    r"\bintroduce yourself\b|\bwalk me through your (resume|background|profile|experience)\b|"
-    r"\byour (projects?|experience|background|resume|role|stack|current company|recent work)\b|"
-    r"\b(in|on) (your|any) projects?\b|\bproject you (built|worked on|led|designed)\b|"
+    r"(\btell me (?:a little |something )?about (?:yourself|your\b)|"
+    r"\bintroduce yourself\b|\bwalk me through your (?:[a-z]+\s+){0,3}(?:resume|background|profile|experience|project)\b|"
+    r"\byour (?:[a-z]+\s+){0,3}(?:projects?|experience|background|resume|role|company|recent work)\b|"
+    r"\b(in|on) (your|any) (?:[a-z]+\s+){0,2}projects?\b|\bproject you (built|worked on|led|designed)\b|"
     r"\bhave you (ever )?(used|implemented|built|worked|designed|scaled|handled|deployed)\b|"
+    r"\b(?:worked with|experience with|experience in)\b|"
     r"\btell me about a (time|challenge|bug|system|feature)\b|"
     r"\bbiggest (challenge|achievement|strength|weakness)\b|"
-    r"\bwhy should we hire you\b)",
+    r"\bwhy should we hire you\b|"
+    r"\b(?:scalepart|cognitivo|omnirag|singularies|troology)\b)",
+    re.IGNORECASE,
+)
+
+BASIC_DEF_NO_RESUME_RE = re.compile(
+    r"(?:^\s*(?:what is|what are|what's|whats|define|explain|difference between|diff between|"
+    r"how does .* differ|why do we use|when do we use|what does .* do|what do you mean by)\b|"
+    r"\bvs\.?\b|\bversus\b)",
     re.IGNORECASE,
 )
 
@@ -779,6 +788,7 @@ class MongoHybridRagEngine:
         q_tokens = set(_tokenize_for_rag(question))
         is_personal_q = bool(PERSONAL_RESUME_QUERY_RE.search(question))
         is_task_q = bool(MEETING_TASK_QUERY_RE.search(question))
+        is_basic_conceptual = bool(BASIC_DEF_NO_RESUME_RE.search(question)) and not is_personal_q
 
         scored: list[tuple[float, MemoryChunk]] = []
         now = time.time()
@@ -787,8 +797,9 @@ class MongoHybridRagEngine:
             # Never feed auto-recorded AI qa_history back into live retrieval (prevents echo-chamber pollution!)
             if ch.category == "qa_history":
                 continue
-            # In DSA mode, skip generic resume prose unless it's a matching past DSA memory or explicit task/rule
-            if is_dsa and ch.category == "resume" and not is_personal_q:
+            # Skip heavy resume chunks on pure basic concept questions ("What is X?" / "X vs Y") and DSA problems
+            # so answers stay simple, human, and never shoehorn unrelated project bragging!
+            if ch.category == "resume" and ((is_dsa and not is_personal_q) or is_basic_conceptual):
                 continue
 
             # 1. Dense hashed cosine similarity

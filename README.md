@@ -13,6 +13,9 @@ Real-time **DSA / LeetCode Master Panel + Live Interview Copilot** for **Google 
     5. **⏱️ Exact Time & Space Complexity + Edge Cases**
   - **Google + Official LeetCode Grounding:** Automatically identifies LeetCode problems (even from nameless OA descriptions!), fetches verified optimal approaches & complexities, and combines live Google/Web search with 120B/550B AI models.
   - **English / Hinglish Comfort Toggle (`🗣 English` ↔ `🗣 Hinglish`):** Understand tricky DP, Graph, or Monotonic Stack intuition in seconds!
+- **📸 Instant Screen Solve (`Ctrl+Shift+S` or `📸 Screen` button):**
+  - Captures your currently open screen **automatically excluding the Stealth Panel** (`WDA_EXCLUDEFROMCAPTURE` — zero hide/flicker!), reads any visible LeetCode/HackerRank coding problem, MCQ, terminal error, or system design prompt using Vision AI + Windows built-in WinRT OCR, logs it on the **Left Questions Pane**, and streams the optimal answer on the **Right Pane**!
+  - Type an optional note in the bottom box before clicking **`📸 Screen`** (or pressing `Ctrl+Shift+S`) to include extra instructions (e.g., *"solve in Python O(n)"* or *"explain bug in this snippet"*).
 - **💬 Always-Visible Bottom Chat & Custom Context Bar (`Ctrl+Shift+I`):**
   - **Click & Type Anytime:** Click right inside the bottom input box (or press **`Ctrl+Shift+I`**) to type questions, cross-questions, or your own extra instructions (`Enter` to Send, `Shift+Enter` for newline).
   - **`📌 Pin Context`:** Add your own background context (e.g., *your resume/project stack, company name, or coding rules like "include `int main()`" / "no recursion"*) — stays pinned across all Voice, Clipboard, and Chat answers until cleared!
@@ -45,6 +48,7 @@ Double-click `start.bat` (or run `.\start.bat` in PowerShell).
 
 | Shortcut | Action |
 | :--- | :--- |
+| **`Ctrl + Shift + S`** | **📸 Screen Solve** (capture open screen, read problem/MCQ/error & stream best answer) |
 | **`Ctrl + Shift + V`** | **Solve Copied DSA / LeetCode Problem** (`Ctrl+C` problem text first, then `Ctrl+Shift+V`) |
 | **`Ctrl + Shift + I`** | **Focus Bottom Input Box** to type your own context, question, or follow-up |
 | **`Ctrl + Shift + N`** | **＋ Open New Chat Tab** (fresh context for next question) |

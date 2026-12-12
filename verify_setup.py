@@ -33,6 +33,7 @@ def _assert_stealth_hwnd(hwnd: int) -> None:
 
 
 def check_win32_stealth_and_dsa_panel() -> None:
+    from PyQt6.QtCore import QUrl
     from PyQt6.QtWidgets import QApplication
     from src.session_store import ChatSessionManager
     from src.stealth_overlay import StealthOverlayWindow, markdown_to_hud_html
@@ -146,6 +147,18 @@ def check_win32_stealth_and_dsa_panel() -> None:
     )
     assert sid2 == sid and tidx2 == 1 and len(prior_1) == 1
     assert "class Solution" in prior_1[0][1]
+    sessions.append_turn_delta(sid2, tidx2, "## 🎯 Direct Answer\nTwo pointers scans inward in O(n).")
+
+    # Verify Side-by-Side Split-Pane (Left Questions Log + Right Sweet Answer) & click-to-switch!
+    win.refresh_sessions_bar()
+    app.processEvents()
+    assert win.split_pane.isVisible() and win.questions_view.isVisible() and win.answer_view.isVisible()
+    assert "Questions Log (2)" in win.left_pane_title.text()
+    assert "Q2" in win.right_pane_title.text()
+    win._on_question_card_clicked(QUrl("turn:0"))
+    app.processEvents()
+    assert win._focused_turn_idx == 0 and "Q1" in win.right_pane_title.text()
+    _assert_stealth_hwnd(int(win.winId()))
 
     # Test opening stealth MongoDB + Resume RAG Drawer -> verify HWND keeps WDA_EXCLUDEFROMCAPTURE!
     win._toggle_rag_drawer()
@@ -204,6 +217,13 @@ def check_manual_recording_and_dsa_grounding() -> None:
         "Yeah, you can call me Manoj. Can you share your experience with Material UI?"
     )
 
+    # Verify Interviewer Intent & Depth Calibration (Basic vs Experience vs Deep)
+    assert OpenRouterBrain.detect_spoken_depth("What is a closure in JavaScript?") == "basic"
+    assert OpenRouterBrain.detect_spoken_depth("Difference between useState and useRef") == "basic"
+    assert OpenRouterBrain.detect_spoken_depth("Tell me about yourself and your AI projects") == "experience"
+    assert OpenRouterBrain.detect_spoken_depth("How did you reduce latency in OmniRAG?") == "experience"
+    assert OpenRouterBrain.detect_spoken_depth("How does React Fiber reconciliation work internally?") == "deep"
+
     svc = LiveSearchService(enabled=True)
     res = svc.search_dsa_grounding(
         "Given n non-negative integers representing an elevation map where the width of each bar is 1, compute how much water it can trap after raining.",
@@ -260,9 +280,81 @@ def check_hybrid_rag_engine() -> None:
         print(f"[PASS] Hybrid Vector-BM25 RAG Verified ({chunk_cnt} Resume chunks + Meeting Task recall in <3ms)!")
 
 
+def check_screen_solve_capture_and_parser() -> None:
+    from PyQt6.QtGui import QColor, QFont, QImage, QPainter
+    from PyQt6.QtCore import QBuffer, QIODevice
+    from PyQt6.QtWidgets import QApplication
+    from src.screen_solver import ScreenVisionAnalyzer, capture_clean_screen_images
+    from src.stealth_overlay import StealthOverlayWindow
+
+    app = QApplication.instance() or QApplication([])
+
+    # 1. Test structured & unstructured parser
+    parsed_structured = ScreenVisionAnalyzer._parse_vision_output(
+        "TYPE: CODING\nTITLE: Two Sum\nCONTENT:\nGiven nums and target, return indices.",
+        model="test-vl",
+    )
+    assert parsed_structured.question_type == "CODING", f"Got: {parsed_structured}"
+    assert parsed_structured.title == "Two Sum", f"Got: {parsed_structured}"
+    assert "nums and target" in parsed_structured.extracted_text
+
+    parsed_mcq = ScreenVisionAnalyzer._parse_vision_output(
+        "TYPE: MCQ\nTITLE: React useEffect\nCONTENT:\nWhen does useEffect cleanup run?\nA) Before unmount\nB) Never",
+        model="test-vl",
+    )
+    assert parsed_mcq.question_type == "MCQ", f"Got: {parsed_mcq}"
+
+    # 2. Test WinRT built-in Windows OCR against a synthetic question image
+    img = QImage(720, 180, QImage.Format.Format_RGB32)
+    img.fill(QColor(255, 255, 255))
+    painter = QPainter(img)
+    painter.setPen(QColor(15, 23, 42))
+    painter.setFont(QFont("Consolas", 18, QFont.Weight.Bold))
+    painter.drawText(30, 65, "Question 1: What is Python GIL?")
+    painter.drawText(30, 115, "A) Global Interpreter Lock")
+    painter.end()
+    buf = QBuffer()
+    buf.open(QIODevice.OpenModeFlag.WriteOnly)
+    img.save(buf, "PNG")
+    test_png = bytes(buf.data())
+    ocr_txt = ScreenVisionAnalyzer._windows_winrt_ocr(test_png)
+    assert "GIL" in ocr_txt or "Global Interpreter" in ocr_txt, f"OCR failed: {ocr_txt!r}"
+
+    # 3. Test live stealth-excluded capture & button wiring
+    captured: list[tuple[int, int, str]] = []
+    win = StealthOverlayWindow(
+        on_primary_action=lambda: None,
+        on_cancel_listen=lambda: None,
+        on_submit_text=lambda _t: None,
+        on_screen_solve=lambda j, p, note: captured.append((len(j), len(p), note)),
+        on_toggle_auto=lambda: None,
+        on_clear=lambda: None,
+        on_quit=lambda: None,
+    )
+    win.show()
+    app.processEvents()
+    win.apply_win32_stealth()
+    win.prompt_box.setPlainText("focus on time complexity")
+    win._solve_from_screen()
+    assert len(captured) == 1, f"Expected 1 screen callback, got {len(captured)}"
+    j_len, p_len, note = captured[0]
+    assert j_len > 2000 and p_len > 2000, f"Empty capture bytes: jpg={j_len}, png={p_len}"
+    assert note == "focus on time complexity", f"Note mismatch: {note!r}"
+    assert win.prompt_box.toPlainText() == "", "prompt_box should clear after _solve_from_screen"
+
+    # Also verify direct capture helper
+    j2, p2 = capture_clean_screen_images(win)
+    assert len(j2) > 2000 and len(p2) > 2000
+    win.close()
+    print(
+        f"[PASS] Screen Solve Verified (WinRT OCR: {len(ocr_txt)} chars | Clean Capture: {j_len//1024}KB JPEG, panel auto-excluded)!"
+    )
+
+
 if __name__ == "__main__":
     print("=== Running Stealth DSA & Meeting AI Self-Verification ===")
     check_win32_stealth_and_dsa_panel()
+    check_screen_solve_capture_and_parser()
     check_hybrid_rag_engine()
     check_manual_recording_and_dsa_grounding()
     check_wasapi_loopback()

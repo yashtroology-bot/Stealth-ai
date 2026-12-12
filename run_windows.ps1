@@ -19,6 +19,7 @@ $EnvExample = Join-Path $ProjectRoot ".env.example"
 Get-CimInstance Win32_Process -Filter "Name='python.exe' OR Name='pythonw.exe'" -ErrorAction SilentlyContinue |
     Where-Object { $_.CommandLine -like "*stealth-meeting-ai*run.py*" } |
     ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }
+Start-Sleep -Milliseconds 300
 
 if ($StopOnly) {
     Write-Host "[Stopped] Background assistant closed cleanly." -ForegroundColor Yellow

@@ -34,6 +34,35 @@ LOGISTICS_NON_QUESTION_RE = re.compile(
     re.IGNORECASE,
 )
 
+EXPERIENCE_INTENT_RE = re.compile(
+    r"(\btell me (?:a little |something )?about (?:yourself|your\b)|\btell me about any\b|"
+    r"\bintroduce yourself\b|\bwalk me through your (?:[a-z]+\s+){0,3}(?:resume|background|profile|experience|project)\b|"
+    r"\b(?:your|current|last|previous|recent|latest) (?:[a-z]+\s+){0,3}(?:projects?|experience|background|resume|role|company|work|team)\b|"
+    r"\b(?:have you|did you|do you have)\s+(?:ever\s+)?(?:used|implemented|built|worked|designed|scaled|handled|deployed|experience)\b|"
+    r"\bhow did you\b|\bwhy did you (?:use|choose|pick)\b|"
+    r"\btell me about a (?:time|challenge|bug|system|feature)\b|"
+    r"\bbiggest (?:challenge|achievement|strength|weakness)\b|"
+    r"\bwhy should we hire you\b|"
+    r"\b(?:scalepart|cognitivo|omnirag|singularies|troology)\b)",
+    re.IGNORECASE,
+)
+
+DEEP_INTENT_RE = re.compile(
+    r"(\binternally\b|\bunder the hood\b|\binternal architecture\b|\bsystem design\b|\bdesign a (?:scalable|distributed|system|platform|rag)\b|"
+    r"\bscale to\b|\bmillions of\b|\bhigh availability\b|\bfailover\b|\btrade[- ]?offs?\b|"
+    r"\bquantization\b|\blora\b|\bqlora\b|\bvllm\b|\battention mechanism\b|\bbackpropagation\b|"
+    r"\bevent loop phases\b|\bfiber\b|\breconciliation\b|\bragas\b|\bhallucinations?\b|\bobservability\b|"
+    r"\bexplain step by step\b|\bin detail\b|\bdeep dive\b)",
+    re.IGNORECASE,
+)
+
+BASIC_INTENT_RE = re.compile(
+    r"(?:^\s*(?:what is|what are|what's|whats|define|explain|difference between|diff between|"
+    r"how does .* differ|why do we use|when do we use|can you tell me what|what does .* do|what do you mean by)\b|"
+    r"\bvs\.?\b|\bversus\b)",
+    re.IGNORECASE,
+)
+
 TECH_QUESTION_OVERRIDE_RE = re.compile(
     r"(\b(explain|difference|experience|what\s+is|how\s+does|how\s+do|why|which|describe|walk\s+me)\b|"
     r"\b(react|redux|material\s*ui|styled|tailwind|graphql|rest|pagination|ci/cd|docker|node|javascript|typescript|css|html|api|cache|caching|hook|state)\b)",
@@ -273,15 +302,26 @@ class OpenRouterBrain:
                 return key
             return None
 
-        # Prioritize 120B / 550B flagship models for both DSA and Senior Interview answers,
-        # with instant cross-provider failover across Groq & OpenRouter!
+        # Order models per mode:
+        #   - Spoken Interview: Qwen 3.8 27B first (~410-850ms TTFT, crisp plain English) -> GPT-OSS 120B -> GPT-OSS 20B -> OpenRouter
+        #   - DSA / Coding / Review: GPT-OSS 120B first for max algorithmic accuracy -> Qwen 3.8 27B -> OpenRouter 550B
+        if mode == "spoken":
+            preferred_groq = [
+                m
+                for m in ["qwen/qwen3.8-27b", *self.groq_models]
+                if m in self.groq_models or m == "qwen/qwen3.8-27b"
+            ]
+        else:
+            preferred_groq = list(self.groq_models)
+
         if self.has_groq:
-            for gm in self.groq_models:
+            for gm in preferred_groq:
                 item = _emit("groq", gm)
                 if item:
                     yield item
         if self.has_openrouter:
             for om in [
+                self.primary_model if mode == "spoken" else "nvidia/nemotron-3-ultra-550b-a55b:free",
                 "nvidia/nemotron-3-ultra-550b-a55b:free",
                 self.primary_model,
                 *self.fallback_models,
@@ -363,6 +403,27 @@ class OpenRouterBrain:
         if TECH_QUESTION_OVERRIDE_RE.search(q):
             return False
         return bool(LOGISTICS_NON_QUESTION_RE.search(q))
+
+    @staticmethod
+    def detect_spoken_depth(question: str, is_cross_question: bool = False) -> str:
+        """
+        Determines what the interviewer ACTUALLY wants to hear so basic questions get
+        simple, natural human answers instead of over-engineered lectures:
+          - 'experience': Personal background, projects, role, metrics, behavioral story
+          - 'deep': Explicitly requested internals, architecture, scaling, or deep trade-offs
+          - 'basic': Simple foundational/definition/difference check -> short, relaxed human answer
+        """
+        q = question.strip()
+        if EXPERIENCE_INTENT_RE.search(q):
+            return "experience"
+        if DEEP_INTENT_RE.search(q):
+            return "deep"
+        if BASIC_INTENT_RE.search(q):
+            return "basic"
+        # Short direct technical cross-questions or <=14 word checks usually want simple human clarity
+        if is_cross_question or len(q.split()) <= 14:
+            return "basic"
+        return "experience" if "you " in q.lower() or "your " in q.lower() else "basic"
 
     @staticmethod
     def is_code_rewrite_followup(text: str) -> bool:
@@ -504,34 +565,33 @@ class OpenRouterBrain:
         mode: str,
         is_followup: bool = False,
         explain_style: str = "English",
+        spoken_depth: str = "basic",
     ) -> str:
         track_desc = TRACK_PERSONAS.get(self.active_track, TRACK_PERSONAS["ALL 3"])
         continuity_rules = (
             "SAME-CHAT SMART CONTINUITY RULES (CRITICAL — READ CAREFULLY!):\n"
             "You may see 1–2 recent turns from this call in the chat history. Classify the interviewer's new input FIRST:\n"
-            "  • **A) TRUE CROSS-QUESTION / FOLLOW-UP** on the topic JUST discussed (e.g. 'Why did you use that?', 'How did that React Query cache cut 60% latency?', 'What happens if we mutate state?', 'Explain offset vs cursor in that'):\n"
-            "    -> Answer the exact cross-question directly in simple, clear words, staying 100% consistent with what you just explained.\n"
-            "  • **B) NEW / DIFFERENT TOPIC** (interviewer moved to a new question like Pagination, Material UI, GraphQL, var/let/const, Team Size, CI/CD inside the same chat):\n"
-            "    -> Treat it as a **100% FRESH, INDEPENDENT question**! Completely IGNORE previous turns — NEVER mix or force earlier topics into the new answer!\n"
-            "  • **C) CASUAL / LOGISTICS / INCOMPLETE PREAMBLE** (e.g. 'Open Notepad / chat', 'We are giving you 10 minutes for a simple user story', or an incomplete setup sentence before the actual question is asked):\n"
-            "    -> Do NOT invent a technical essay or fake architecture! Output ONLY:\n"
-            "       `## 💬 Quick Spoken Reply`\n"
-            "       One natural 1-line human response (e.g. *'Sure, I am ready — please share the task or question!'*).\n\n"
+            "  • **A) TRUE CROSS-QUESTION / FOLLOW-UP** on the topic JUST discussed:\n"
+            "    -> Answer the exact cross-question directly in simple, natural everyday English, staying consistent with what you just said.\n"
+            "  • **B) NEW / DIFFERENT TOPIC** inside the same chat:\n"
+            "    -> Treat it as a **100% FRESH question**! Completely IGNORE previous turns — NEVER mix earlier topics into the new answer!\n"
+            "  • **C) CASUAL / LOGISTICS / INCOMPLETE PREAMBLE**:\n"
+            "    -> Do NOT invent an explanation! Output ONLY `## 💬 Say This` with 1 natural sentence.\n\n"
             if is_followup
             else (
                 "INCOMPLETE PREAMBLE / CASUAL INSTRUCTION RULE:\n"
-                "- If the interviewer is only setting up a scenario/time limit or coordinating screen/notepad without asking the actual question yet, "
-                "do NOT invent a technical essay — output ONLY `## 💬 Quick Spoken Reply` with 1 natural sentence.\n\n"
+                "- If the interviewer is only setting up a scenario/time limit or coordinating screen/notepad without asking an actual question yet, "
+                "do NOT invent a technical essay — output ONLY `## 💬 Say This` with 1 natural sentence.\n\n"
             )
         )
         hinglish_note = (
-            "\n\n## 🧠 Easy Hinglish Meaning (For You)\n"
-            "Add 2 short, simple Hinglish lines explaining the exact core idea so you understand it 100% if cross-questioned!"
+            "\n\n## 🧠 Simple Meaning (Hinglish — For You)\n"
+            "Add 1–2 super easy Hinglish lines explaining the core idea in plain words so you immediately feel confident saying it out loud!"
             if explain_style == "Hinglish"
             else ""
         )
         persona_header = (
-            f"You are a practical, human-sounding live interview assistant helping a {self.candidate_role}.\n"
+            f"You are a natural, down-to-earth live interview partner helping a {self.candidate_role}.\n"
             f"Background Skills:\n{track_desc}\n"
             f"Spoken Language: {self.answer_language}.\n\n"
             f"{continuity_rules}"
@@ -546,30 +606,64 @@ class OpenRouterBrain:
                 "3. **💻 Clean Fixed Code:** Minimal, bug-free corrected code."
             )
 
+        human_voice_rules = (
+            "HUMAN INTERVIEW VOICE RULES (CRITICAL — MAKE IT SOUND LIKE A REAL PERSON TALKING, NOT AN AI ESSAY!):\n"
+            "1. **ANSWER WHAT THE INTERVIEWER ACTUALLY WANTS TO HEAR:** Match their exact level! Never give a heavy architectural lecture when they asked a simple check.\n"
+            "2. **WRITE LIKE REAL HUMAN SPEECH (READ-ALOUD TEST):** If the candidate reads your answer word-for-word on a call, it must sound relaxed, natural, and conversational — short 10–16 word sentences, everyday words (`Basically`, `So the simple idea is`, `The main difference is`, `In everyday work...`).\n"
+            "3. **STRICTLY BANNED AI-SOUNDING PHRASES:** NEVER say `'In production, I...'`, `'I treat X as the backbone'`, `'crucial paradigm'`, `'seamless scalability'`, `'robust architecture'`, `'leverage'`, `'delve'`, or robotic textbook definitions!\n"
+            "4. **AUTO-FIX VOICE TYPOS:** Live speech transcripts can mishear tech terms — infer obvious terms naturally (`'re-accory caching'` = `React Query caching`, `'laura / q-laura'` = `LoRA / QLoRA`, `'v-llm'` = `vLLM`, `'chroma db'` = `ChromaDB`, `'lang graph'` = `LangGraph`, `'ragas'` = `RAGAS`).\n"
+            "5. **100% RESUME HONESTY:** ONLY mention projects/companies/numbers that appear in `[Candidate's Real Resume]` below (if provided). NEVER invent fake percentages, tools, or companies.\n"
+        )
+
+        if spoken_depth == "basic":
+            depth_instructions = (
+                "DETECTED INTERVIEWER INTENT: **BASIC / SIMPLE CONCEPT CHECK**.\n"
+                "The interviewer is just checking whether you understand the basics clearly in plain English — NOT asking for internals or resume bragging!\n"
+                "- **DO NOT** drop company names, resume metrics, or over-complicated architecture!\n"
+                "- **DO NOT** write a long lecture. Keep total output **45–80 words** so the candidate can read and speak it in ~15 seconds effortlessly.\n\n"
+                "FORMAT:\n"
+                "## 💬 Say This (Simple & Human)\n"
+                "Write 3–4 short, natural spoken sentences giving the simple meaning + 1 everyday example (or 1 clear difference if 'X vs Y'). Plain words anyone immediately understands!\n\n"
+                "## 👉 If They Ask a Quick Follow-Up\n"
+                "- 1 short practical point (1 line).\n"
+                "- 1 tiny watch-out / when-to-use point (1 line)."
+            )
+        elif spoken_depth == "experience":
+            depth_instructions = (
+                "DETECTED INTERVIEWER INTENT: **YOUR REAL WORK / EXPERIENCE / PRACTICAL STORY**.\n"
+                "The interviewer wants to hear what YOU actually did or how you apply this in real work — told like a normal engineer talking on Zoom, NOT reading a resume PDF!\n"
+                "- Keep total output **70–115 words** (~25–35 seconds spoken).\n"
+                "- Use facts from `[Candidate's Real Resume]` ONLY when relevant and keep them simple (1–2 real numbers max, naturally woven in). If asked about a tool NOT on the resume, explain clearly and connect honestly to what you have used.\n\n"
+                "FORMAT:\n"
+                "## 💬 Say This (Natural Story)\n"
+                "Write 4–5 conversational first-person sentences explaining what you built/used, why, and the result in simple everyday words.\n\n"
+                "## 👉 If They Cross-Question\n"
+                "- **Why that choice:** 1 short, honest 1-line reason.\n"
+                "- **Key challenge / trade-off:** 1 short 1-line practical lesson."
+            )
+        else:
+            depth_instructions = (
+                "DETECTED INTERVIEWER INTENT: **DEEP TECHNICAL / ARCHITECTURE / TRADE-OFF**.\n"
+                "The interviewer explicitly asked how something works under the hood or how to design/handle edge cases — give clear depth WITHOUT sounding like a textbook.\n"
+                "- Keep total output **90–135 words**, super scannable while speaking.\n\n"
+                "FORMAT:\n"
+                "## 💬 Direct Answer First\n"
+                "1–2 crisp, plain-English sentences giving the direct takeaway first.\n\n"
+                "## 🪜 Simple Step-by-Step Breakdown\n"
+                "- **Step / Layer 1:** Short clear 1-line point.\n"
+                "- **Step / Layer 2:** Short clear 1-line point.\n"
+                "- **Step / Layer 3:** Short clear 1-line point.\n\n"
+                "## 👉 Real Trade-Off / Practical Note\n"
+                "- 1 honest line (connecting to real resume work ONLY if directly relevant)."
+            )
+
         return (
             persona_header
-            + "MODE: NATURAL, EASY-TO-SPEAK HUMAN INTERVIEW ANSWER (Candidate must understand & speak it effortlessly!)\n"
-            "STRICT ANTI-ROBOT & HONESTY RULES:\n"
-            "1. **SPEAK LIKE A REAL HUMAN DEVELOPER:** Use simple, clear, natural conversational English (short 12–18 word sentences). "
-            "**BANNED PHRASES:** NEVER start answers with `'In production, I...'`, `'I treat X as the backbone...'`, or artificial buzzword stuffing!\n"
-            "2. **DO NOT FORCE UNRELATED BUZZWORDS:** Answer ONLY what the interviewer actually asked! Never force 'PLPs, PDPs, checkout flows, Terraform, or Pulumi' into general questions like `var/let/const`, `pagination`, `Redux Toolkit`, `Material UI`, `team size`, or `CI/CD`.\n"
-            "3. **100% RESUME HONESTY & EXACT METRICS (NEVER FAKE NUMBERS OR SWAP COMPANIES!):** When `[Candidate's Real Resume]` is provided, use ONLY true facts from Yash's resume:\n"
-            "   - **Troology (ScalePart):** 37-module LLM function-calling dispatcher + Streaming RAG Copilot (SSE + ReadableStream + Generative UI + PDF citations), LLM doc-extraction (-80% manual verification time), Sentry, Docker, GitHub Actions.\n"
-            "   - **Cognitivo:** OpenAI GPT conversational assistant (-40% support queries, +25% retention), REST/GraphQL, Node.js, PostgreSQL, MongoDB.\n"
-            "   - **OmniRAG:** FastAPI + Node.js + React + LangChain + ChromaDB + Cross-Encoder Reranking + DuckDuckGo fallback + Text-to-MQL agent + BullMQ/Redis + Groq Llama-3.1 SSE (-65% user-perceived latency).\n"
-            "   - **Singularies:** Go microservices + Remix/React SSR (-45% load time).\n"
-            "   - **NEVER** invent fake numbers (like '78% to 92%', '22% to 8%', '0.6 threshold'), fake tools (`Datadog`, `AJV`), or swap company names! If asked about a tool NOT on the resume (e.g. `LoRA/QLoRA`, `vLLM`, `LangGraph`, `LlamaIndex`, `PyTorch`), explain clearly how it works AND honestly connect to what Yash actually used.\n"
-            "4. **AUTO-FIX VOICE TYPOS:** Live speech transcripts can mishear tech terms — infer obvious terms naturally (`'re-accory caching'` = `React Query caching`, `'laura / q-laura'` = `LoRA / QLoRA`, `'v-llm'` = `vLLM`, `'chroma db'` = `ChromaDB`, `'lang graph'` = `LangGraph`, `'ragas'` = `RAGAS`).\n"
-            "5. **CALIBRATE DEPTH TO THE QUESTION:** Simple fundamental question -> clear, crisp definition + practical example. Experience/project question -> real story & real numbers from Yash's resume.\n\n"
-            "FORMAT EVERY INTERVIEW ANSWER FOR 1-SECOND READING & EASY SPEAKING (Keep total 80–130 words!):\n"
-            "## 🗣️ What to Say (Simple & Natural)\n"
-            "Write 2–3 clear, natural spoken sentences giving the direct answer in plain English that anyone can explain smoothly.\n\n"
-            "## 🔑 Key Points (If They Ask More)\n"
-            "- **Key Point 1:** Short, simple 1-line explanation.\n"
-            "- **Key Point 2:** Short, simple 1-line explanation or practical difference.\n"
-            "- **Real Experience (Only when relevant):** 1 short honest line connecting to ScalePart / Cognitivo / Singularies if naturally applicable.\n"
-            "*(Add a tiny 3–6 line code example ONLY if a short snippet makes explaining a coding concept like closures/hooks much easier.)*"
-            f"{hinglish_note}"
+            + "MODE: NATURAL HUMAN INTERVIEW RESPONSE\n"
+            + human_voice_rules
+            + "\n"
+            + depth_instructions
+            + hinglish_note
         )
 
     def _build_messages(
@@ -584,6 +678,7 @@ class OpenRouterBrain:
         effective_mode: str,
         coding_language: str,
         model_name: str,
+        spoken_depth: str = "basic",
     ) -> list[dict[str, str]]:
         messages: list[dict[str, str]] = []
         is_gemma = "gemma" in model_name.lower()
@@ -629,8 +724,17 @@ class OpenRouterBrain:
         elif effective_mode == "review":
             user_parts.append(f"[Code / AI Output to Review & Critique]:\n{latest_question}")
         else:
+            depth_tag = (
+                "BASIC concept check — keep it super short, simple & natural English, NO deep architecture or resume bragging"
+                if spoken_depth == "basic"
+                else (
+                    "EXPERIENCE / PROJECT question — tell Yash's real experience naturally like a human on Zoom"
+                    if spoken_depth == "experience"
+                    else "DEEP technical / architecture question — answer clearly first, then 3 simple spoken layers"
+                )
+            )
             user_parts.append(
-                f"[Interviewer's Latest Utterance — Determine if Cross-Question on last turn, Brand-New Topic, or Casual Instruction, and answer clearly in simple human spoken English]:\n"
+                f"[Interviewer's Latest Utterance ({depth_tag}) — Read what the interviewer actually wants to hear and reply in easy-to-read human speech]:\n"
                 f"{latest_question}"
             )
 
@@ -698,6 +802,7 @@ class OpenRouterBrain:
                 effective_history = chat_history[-2:] if is_true_cross else []
                 has_prior = is_true_cross
 
+        spoken_depth = "basic"
         if effective_mode == "dsa_cross":
             sys_prompt = self._build_dsa_cross_question_prompt(
                 coding_language=lang,
@@ -711,10 +816,14 @@ class OpenRouterBrain:
                 is_followup=has_prior,
             )
         else:
+            spoken_depth = self.detect_spoken_depth(
+                latest_question, is_cross_question=has_prior
+            )
             sys_prompt = self._build_interview_system_prompt(
                 effective_mode,
                 is_followup=has_prior,
                 explain_style=exp_style,
+                spoken_depth=spoken_depth,
             )
 
         is_heavy = effective_mode in {"dsa", "dsa_cross", "review"}
@@ -734,6 +843,7 @@ class OpenRouterBrain:
                 effective_mode=effective_mode,
                 coding_language=lang,
                 model_name=model,
+                spoken_depth=spoken_depth,
             )
 
             if provider == "groq":

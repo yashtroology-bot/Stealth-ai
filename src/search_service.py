@@ -25,6 +25,12 @@ PERSONAL_BEHAVIORAL_PATTERNS = (
     r"\bnotice period\b",
 )
 
+LIVE_WEB_FRESHNESS_RE = re.compile(
+    r"(\b202[4-9]\b|\blatest\b|\brecent(ly)?\b|\bnew\s+(version|release|feature|model|api)\b|"
+    r"\bpricing\b|\bbenchmark\b|\bcurrent(ly)?\b|\bwho\s+is\b|\bwhat\s+happened\b)",
+    re.IGNORECASE,
+)
+
 FILLER_PREFIX_RE = re.compile(
     r"^(?:so|well|okay|alright|now|next question|can you|could you|would you|"
     r"please|tell me|explain to me|i want to know|let's talk about|solve|write code for|uh|um)\s+",
@@ -142,6 +148,17 @@ class LiveSearchService:
             if re.search(pat, q):
                 return False
         return True
+
+    @classmethod
+    def should_search_fast_interview(cls, question: str) -> bool:
+        """
+        In low-latency live interview mode ('Web: FAST'), skip 1.5s-1.9s web search
+        overhead on standard technical & resume questions (answered in ~500-850ms by
+        Hot-RAM RAG + 27B/120B LLMs!) and ONLY search when freshness is needed.
+        """
+        if not cls.should_search(question):
+            return False
+        return bool(LIVE_WEB_FRESHNESS_RE.search(question))
 
     @classmethod
     def is_new_standalone_problem(cls, question: str) -> bool:

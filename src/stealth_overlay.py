@@ -9,7 +9,7 @@ import threading
 from ctypes import wintypes
 from typing import Callable
 
-from PyQt6.QtCore import QObject, QPoint, QSize, Qt, QTimer, pyqtSignal
+from PyQt6.QtCore import QObject, QPoint, QSize, Qt, QTimer, QUrl, pyqtSignal
 from PyQt6.QtGui import QFont, QGuiApplication, QKeyEvent, QMouseEvent
 from PyQt6.QtWidgets import (
     QApplication,
@@ -20,11 +20,13 @@ from PyQt6.QtWidgets import (
     QPlainTextEdit,
     QPushButton,
     QScrollArea,
+    QSplitter,
     QTextBrowser,
     QVBoxLayout,
     QWidget,
 )
 
+from src.screen_solver import capture_clean_screen_images
 from src.session_store import ChatSession, DSA_APPROACHES, DSA_LANGUAGES, EXPLAIN_STYLES
 
 # Win32 Constants for Screen-Share Stealth & Window Styles
@@ -53,6 +55,7 @@ VK_H = 0x48
 VK_I = 0x49
 VK_N = 0x4E
 VK_Q = 0x51
+VK_S = 0x53
 VK_V = 0x56
 
 HOTKEY_LISTEN_OR_ANSWER = 101
@@ -68,6 +71,7 @@ HOTKEY_CLIPBOARD_SOLVE = 110
 HOTKEY_NEW_CHAT = 111
 HOTKEY_TOGGLE_DSA_MODE = 112
 HOTKEY_FOCUS_INPUT = 113
+HOTKEY_SCREEN_SOLVE = 114
 
 
 def _setup_win32_apis():
@@ -151,6 +155,7 @@ class GlobalHotkeyThread(QObject):
         bindings = [
             (HOTKEY_LISTEN_OR_ANSWER, MOD_CONTROL | MOD_SHIFT | MOD_NOREPEAT, VK_SPACE),
             (HOTKEY_CLIPBOARD_SOLVE, MOD_CONTROL | MOD_SHIFT | MOD_NOREPEAT, VK_V),
+            (HOTKEY_SCREEN_SOLVE, MOD_CONTROL | MOD_SHIFT | MOD_NOREPEAT, VK_S),
             (HOTKEY_NEW_CHAT, MOD_CONTROL | MOD_SHIFT | MOD_NOREPEAT, VK_N),
             (HOTKEY_TOGGLE_DSA_MODE, MOD_CONTROL | MOD_SHIFT | MOD_NOREPEAT, VK_D),
             (HOTKEY_FOCUS_INPUT, MOD_CONTROL | MOD_SHIFT | MOD_NOREPEAT, VK_I),
@@ -434,6 +439,86 @@ def markdown_to_hud_html(md_text: str, font_size_px: int = 14) -> str:
     )
 
 
+def render_questions_log_html(
+    session: ChatSession | None,
+    *,
+    focused_turn_index: int | None = None,
+    font_size_px: int = 13,
+    is_recording: bool = False,
+    is_streaming: bool = False,
+) -> str:
+    """Renders the Left Pane scrollable clickable Questions & Follow-ups timeline."""
+    cards: list[str] = []
+    if session is None or not session.turns:
+        if is_recording:
+            return (
+                "<div style='padding:10px;border:1px solid #ef4444;background:rgba(127,29,29,0.45);"
+                "border-radius:8px;color:#fef08a;font-size:13px;'>"
+                "<b>🎙 Listening to interviewer...</b><br/>"
+                "<span style='color:#cbd5e1;font-size:12px;'>Press Ctrl+Shift+Space when they finish speaking.</span>"
+                "</div>"
+            )
+        return (
+            "<div style='padding:10px;color:#94a3b8;font-size:13px;line-height:1.5;'>"
+            "<b style='color:#bae6fd;'>Questions will appear here</b><br/><br/>"
+            "• Press <code style='background:#1e293b;color:#7dd3fc;padding:1px 4px;'>Ctrl+Shift+Space</code> when interviewer starts speaking<br/>"
+            "• Or paste/type below & press <code style='background:#1e293b;color:#7dd3fc;padding:1px 4px;'>Enter</code><br/>"
+            "• Click any question here anytime to view its answer on the right!"
+            "</div>"
+        )
+
+    total = len(session.turns)
+    active_idx = (
+        max(0, min(total - 1, focused_turn_index))
+        if focused_turn_index is not None
+        else (total - 1)
+    )
+
+    q_font = max(11, font_size_px - 2)
+    for idx, turn in enumerate(session.turns):
+        is_sel = idx == active_idx
+        is_last = idx == total - 1
+
+        border_col = "#38bdf8" if is_sel else "#334155"
+        bg_col = "rgba(14, 116, 144, 0.34)" if is_sel else "rgba(15, 23, 42, 0.85)"
+        title_col = "#fde047" if is_sel else "#7dd3fc"
+        txt_col = "#f8fafc" if is_sel else "#cbd5e1"
+
+        q_clean = html.escape(turn.question.strip().replace("\n", " "))
+        if len(q_clean) > 220:
+            q_clean = q_clean[:217] + "..."
+
+        if is_last and is_streaming and not turn.answer.strip():
+            state_badge = "<span style='color:#38bdf8;font-size:11px;font-weight:bold;'>⚡ Generating...</span>"
+        elif turn.matched_badge:
+            state_badge = f"<span style='color:#fde68a;font-size:11px;'>🏆 {html.escape(turn.matched_badge[:20])}</span>"
+        elif idx > 0:
+            state_badge = "<span style='color:#6ee7b7;font-size:11px;'>✓ Answered</span>"
+        else:
+            state_badge = "<span style='color:#6ee7b7;font-size:11px;'>✓ Main</span>"
+
+        cards.append(
+            f"<div style='margin:0 0 7px 0;padding:7px 9px;background:{bg_col};"
+            f"border:1px solid {border_col};border-left:4px solid {border_col};border-radius:7px;'>"
+            f"<a href='turn:{idx}' style='text-decoration:none;'>"
+            f"<div style='margin-bottom:3px;'>"
+            f"<span style='color:{title_col};font-weight:bold;font-size:12px;'>Q{idx + 1}</span> "
+            f"&nbsp;{state_badge}"
+            f"</div>"
+            f"<div style='color:{txt_col};font-size:{q_font}px;line-height:1.42;'>{q_clean}</div>"
+            f"</a></div>"
+        )
+
+    if is_recording:
+        cards.append(
+            "<div style='margin:4px 0;padding:7px 9px;border:1px solid #ef4444;"
+            "background:rgba(127,29,29,0.45);border-radius:7px;color:#fef08a;font-size:12px;'>"
+            "<b>🎙 Recording next question...</b></div>"
+        )
+
+    return "".join(cards)
+
+
 def render_session_html(
     session: ChatSession | None,
     *,
@@ -448,84 +533,74 @@ def render_session_html(
     if session is None or not session.turns:
         if ui_mode == "dsa":
             welcome_md = (
-                "## 🎯 DSA & LeetCode Master Panel Ready!\n"
-                f"- **Selected Language:** `{selected_lang}`  |  **Approach:** `{selected_approach}`  |  **Explanation:** `{explain_style}`\n"
-                "1. **Pick Your Language Above:** Click **`C++`**, **`Python`**, **`Java`**, **`JS`**, **`TS`**, or **`Go`** anytime.\n"
-                "2. **Solve Any Problem in 1 Second:** Copy any LeetCode / OA question (`Ctrl+C`) and press **`Ctrl+Shift+V`** (or click **`📋 Clip Solve`** / **`⌨ Problem Input`**).\n"
-                "3. **Complete Breakdown Every Time:** You'll get **Intuition** → **Step-by-Step Algorithm** → **Optimal Code** → **Step-by-Step Dry Run** → **Exact Time & Space Complexity**!\n"
-                "4. **Multi-Chat Support:** Click **`＋ New Chat`** (`Ctrl+Shift+N`) anytime to start Question 2 or Question 3 while keeping earlier chats saved in tabs above!"
+                "## ✨ Sweet & Optimal DSA Workspace Ready\n"
+                f"- **Language:** `{selected_lang}`  |  **Approach:** `{selected_approach}`  |  **Style:** `{explain_style}`\n"
+                "1. **Left Side:** Shows your pasted problems & follow-up questions.\n"
+                "2. **Right Side:** Streams clean **Intuition → Steps → Optimal Code → Dry Run → Complexity**.\n"
+                "3. **1-Second Solve:** Copy any problem (`Ctrl+C`) and press **`Ctrl+Shift+V`** (or type below!)."
             )
         else:
             welcome_md = (
-                "## 🎯 Live Interview & Multi-Chat Copilot Ready!\n"
-                "- **Voice Question:** Click **`🎙 Listen`** (`Ctrl+Shift+Space`) when the interviewer starts speaking → click again (**`⏹ Stop & Answer`**) when done!\n"
-                "- **DSA / Coding Round:** Switch to **`🧩 DSA Panel`** (`Ctrl+Shift+D`) or press **`Ctrl+Shift+V`** on copied code for full step-by-step solutions + dry run.\n"
-                "- **New Chat Tabs:** Click **`＋ New Chat`** (`Ctrl+Shift+N`) anytime for fresh context."
+                "## ✨ Sweet & Clear Answer Panel Ready\n"
+                "- **Left Side (`🎙️ Questions Log`):** Captures every question & cross-question in this chat.\n"
+                "- **Right Side (`✨ Sweet & Best Answer`):** Shows the clean, simple words to speak right away!\n"
+                "- **How to Start:** Press **`Ctrl + Shift + Space`** when the interviewer starts talking → press again when they stop!"
             )
         return markdown_to_hud_html(welcome_md, font_size_px=font_size_px)
 
     blocks: list[str] = []
     total = len(session.turns)
 
-    # Clean Single-Turn Focus View: By default show ONLY the active/focused turn so old
-    # questions never pile up or force scrolling during a live interview!
     target_idx = (
         max(0, min(total - 1, focused_turn_index))
         if focused_turn_index is not None
         else (total - 1)
     )
-    visible_pairs = [(target_idx, session.turns[target_idx])]
+    idx = target_idx
+    turn = session.turns[idx]
+    is_last = idx == total - 1
 
-    for idx, turn in visible_pairs:
-        is_last = idx == total - 1
-        q_preview = html.escape(turn.question.strip())
-        if len(q_preview) > 240:
-            q_preview = q_preview[:237] + "..."
-        q_preview = q_preview.replace("\n", " ")
+    q_preview = html.escape(turn.question.strip().replace("\n", " "))
+    if len(q_preview) > 130:
+        q_preview = q_preview[:127] + "..."
 
-        turn_label = f"Q{idx + 1} of {total}" if total > 1 else "Question"
-        meta_pills: list[str] = []
-        if turn.matched_badge:
-            meta_pills.append(
-                f"<span style='background:#78350f;color:#fde68a;padding:1px 7px;border-radius:999px;"
-                f"font-size:11px;font-weight:bold;'>🏆 {html.escape(turn.matched_badge)}</span>"
-            )
-        if ui_mode == "dsa":
-            meta_pills.append(
-                f"<span style='background:#0c4a6e;color:#bae6fd;padding:1px 7px;border-radius:999px;"
-                f"font-size:11px;'>{html.escape(turn.language)} • {html.escape(turn.approach)}</span>"
-            )
-        if turn.model_info:
-            meta_pills.append(
-                f"<span style='color:#64748b;font-size:11px;'>⚡ {html.escape(turn.model_info)}</span>"
-            )
-
-        pills_html = " ".join(meta_pills)
-
-        q_card = (
-            f"<div style='margin:0 0 8px 0;padding:6px 10px;"
-            f"background:rgba(15,23,42,0.95);border:1px solid #1e293b;border-left:4px solid #38bdf8;border-radius:6px;'>"
-            f"<div style='margin-bottom:2px;'>"
-            f"<span style='color:#38bdf8;font-weight:bold;font-size:12px;'>{turn_label}:</span> "
-            f"{pills_html}</div>"
-            f"<div style='color:#e2e8f0;font-size:{max(12, font_size_px - 1)}px;'>{q_preview}</div>"
-            f"</div>"
+    meta_pills: list[str] = []
+    if turn.matched_badge:
+        meta_pills.append(
+            f"<span style='background:#78350f;color:#fde68a;padding:1px 7px;border-radius:999px;"
+            f"font-size:11px;font-weight:bold;'>🏆 {html.escape(turn.matched_badge)}</span>"
+        )
+    if ui_mode == "dsa":
+        meta_pills.append(
+            f"<span style='background:#0c4a6e;color:#bae6fd;padding:1px 7px;border-radius:999px;"
+            f"font-size:11px;'>{html.escape(turn.language)} • {html.escape(turn.approach)}</span>"
+        )
+    if turn.model_info:
+        meta_pills.append(
+            f"<span style='color:#64748b;font-size:11px;'>⚡ {html.escape(turn.model_info)}</span>"
         )
 
-        if not turn.answer.strip() and is_last and streaming_placeholder:
-            wait_msg = (
-                "🔍 Matching LeetCode Solution → Generating Intuition, Steps, Code & Dry Run..."
-                if ui_mode == "dsa"
-                else "⚡ Preparing simple, natural spoken answer..."
-            )
-            ans_html = (
-                f"<div style='padding:12px;color:#38bdf8;font-size:14px;font-weight:bold;'>{wait_msg}</div>"
-            )
-        else:
-            ans_html = markdown_to_hud_html(turn.answer, font_size_px=font_size_px)
+    pills_html = " ".join(meta_pills)
+    q_strip = (
+        f"<div style='margin:0 0 6px 0;padding:4px 8px;background:rgba(15,23,42,0.75);"
+        f"border-bottom:1px solid #1e293b;border-radius:5px;font-size:12px;color:#94a3b8;'>"
+        f"<b style='color:#38bdf8;'>Q{idx + 1}:</b> {q_preview} &nbsp;{pills_html}"
+        f"</div>"
+    )
 
-        blocks.append(q_card + ans_html)
+    if not turn.answer.strip() and is_last and streaming_placeholder:
+        wait_msg = (
+            "🔍 Matching LeetCode Solution → Generating Intuition, Steps, Code & Dry Run..."
+            if ui_mode == "dsa"
+            else "⚡ Preparing sweet, easy-to-speak answer..."
+        )
+        ans_html = (
+            f"<div style='padding:12px;color:#38bdf8;font-size:14px;font-weight:bold;'>{wait_msg}</div>"
+        )
+    else:
+        ans_html = markdown_to_hud_html(turn.answer, font_size_px=font_size_px)
 
+    blocks.append(q_strip + ans_html)
     return "".join(blocks)
 
 
@@ -540,18 +615,18 @@ class StealthOverlayWindow(QWidget):
         1-Click `📋 Copy Code`, Wide/Normal Toggle, and Corner Drag-Resize!
     """
 
-    DSA_DEFAULT_WIDTH = 1000
-    DSA_DEFAULT_HEIGHT = 700
-    DSA_WIDE_WIDTH = 1160
-    DSA_WIDE_HEIGHT = 800
+    DSA_DEFAULT_WIDTH = 1040
+    DSA_DEFAULT_HEIGHT = 690
+    DSA_WIDE_WIDTH = 1200
+    DSA_WIDE_HEIGHT = 790
 
-    INTERVIEW_WIDTH = 950
-    INTERVIEW_HEIGHT = 590
+    INTERVIEW_WIDTH = 960
+    INTERVIEW_HEIGHT = 485
 
     INPUT_EXTRA_HEIGHT = 54
     COLLAPSED_HEIGHT = 46
-    MIN_PANEL_WIDTH = 740
-    MIN_PANEL_HEIGHT = 360
+    MIN_PANEL_WIDTH = 680
+    MIN_PANEL_HEIGHT = 290
 
     def __init__(
         self,
@@ -559,6 +634,7 @@ class StealthOverlayWindow(QWidget):
         on_primary_action: Callable[[], None],
         on_cancel_listen: Callable[[], None],
         on_submit_text: Callable[[str], None],
+        on_screen_solve: Callable[[bytes, bytes, str], None] | None = None,
         on_toggle_auto: Callable[[], None],
         on_cycle_track: Callable[[], None] | None = None,
         on_clear: Callable[[], None],
@@ -571,6 +647,7 @@ class StealthOverlayWindow(QWidget):
         on_resolve_in_language: Callable[[str], None] | None = None,
         on_change_approach: Callable[[str], None] | None = None,
         on_change_explain_style: Callable[[str], None] | None = None,
+        on_toggle_web_mode: Callable[[], bool] | None = None,
         on_change_custom_context: Callable[[str], None] | None = None,
         on_set_custom_context: Callable[[str], None] | None = None,
         on_connect_mongodb: Callable[[str], None] | None = None,
@@ -595,6 +672,7 @@ class StealthOverlayWindow(QWidget):
         self._on_primary_action = on_primary_action
         self._on_cancel_listen = on_cancel_listen
         self._on_submit_text = on_submit_text
+        self._on_screen_solve = on_screen_solve
         self._on_toggle_auto = on_toggle_auto
         self._on_cycle_track = on_cycle_track or (lambda: None)
         self._on_clear = on_clear
@@ -608,6 +686,8 @@ class StealthOverlayWindow(QWidget):
         self._on_resolve_in_language = on_resolve_in_language or (lambda _l: None)
         self._on_change_approach = on_change_approach or (lambda _a: None)
         self._on_change_explain_style = on_change_explain_style or (lambda _s: None)
+        self._on_toggle_web_mode = on_toggle_web_mode
+        self._web_all_mode = False
         self._on_change_custom_context = (
             on_set_custom_context or on_change_custom_context or (lambda _c: None)
         )
@@ -647,6 +727,7 @@ class StealthOverlayWindow(QWidget):
         self._is_recording_manual = False
         self._is_streaming = False
         self._raw_answer = ""
+        self._last_q_html = ""
 
         self._drag_offset: QPoint | None = None
         self._resizing = False
@@ -786,6 +867,13 @@ class StealthOverlayWindow(QWidget):
         )
         self.clip_btn.clicked.connect(self._solve_from_clipboard)
 
+        self.screen_btn = self._make_btn(
+            "📸 Screen",
+            btn_base + "QPushButton { background:rgba(2,132,199,225); color:#f0f9ff; }",
+            "Capture & solve question/problem/MCQ visible on open screen (Ctrl+Shift+S)",
+        )
+        self.screen_btn.clicked.connect(self._solve_from_screen)
+
         self.zoom_out_btn = self._make_btn(
             "A-",
             btn_base + "QPushButton { background:rgba(30,41,59,200); color:#cbd5e1; padding:4px 6px; }",
@@ -831,6 +919,7 @@ class StealthOverlayWindow(QWidget):
         header.addWidget(self.listen_btn)
         header.addWidget(self.cancel_rec_btn)
         header.addWidget(self.clip_btn)
+        header.addWidget(self.screen_btn)
         header.addWidget(self.zoom_out_btn)
         header.addWidget(self.zoom_in_btn)
         header.addWidget(self.expand_btn)
@@ -899,6 +988,13 @@ class StealthOverlayWindow(QWidget):
         )
         self.iv_explain_btn.clicked.connect(self._toggle_explain_style)
 
+        self.web_btn = self._make_btn(
+            "⚡ Web: FAST",
+            btn_base + "QPushButton { background:rgba(6,78,59,215); color:#a7f3d0; }",
+            "FAST = Instant sub-second answers (searches web only for 2024-2026 latest topics). Click to force Web Search on ALL questions!",
+        )
+        self.web_btn.clicked.connect(self._handle_toggle_web_mode)
+
         self.memory_badge = QLabel("○ Fresh Chat")
         self.memory_badge.setFont(QFont("Segoe UI", 8, QFont.Weight.Bold))
         self.memory_badge.setToolTip(
@@ -942,6 +1038,7 @@ class StealthOverlayWindow(QWidget):
         chat_bar.addWidget(self.turn_counter_lbl)
         chat_bar.addWidget(self.next_turn_btn)
         chat_bar.addWidget(self.iv_explain_btn)
+        chat_bar.addWidget(self.web_btn)
         chat_bar.addWidget(self.memory_badge)
         chat_bar.addWidget(self.rag_btn)
         chat_bar.addWidget(self.track_btn)
@@ -1250,19 +1347,115 @@ class StealthOverlayWindow(QWidget):
         card_layout.addWidget(self.jump_bar_frame)
 
         # ====================================================================
-        # ROW 6: Rich Streaming Answer & Multi-Turn Chat Viewport
+        # ROW 6: Side-by-Side Split-Pane Workspace
+        #   LEFT  = Scrollable Questions & Chat History Log (click any Q!)
+        #   RIGHT = Sweet, Clear, Easy-to-Speak Best Answer Viewport
         # ====================================================================
-        self.answer_view = QTextBrowser(self.card)
+        self.split_pane = QSplitter(Qt.Orientation.Horizontal, self.card)
+        self.split_pane.setChildrenCollapsible(False)
+        self.split_pane.setHandleWidth(6)
+        self.split_pane.setStyleSheet(
+            """
+            QSplitter::handle {
+                background: rgba(51, 65, 85, 110);
+                border-radius: 3px;
+                margin: 4px 2px;
+            }
+            QSplitter::handle:hover {
+                background: rgba(56, 189, 248, 200);
+            }
+            """
+        )
+
+        # ---- LEFT PANE: Interview Questions Log ----
+        left_pane = QFrame(self.split_pane)
+        left_pane.setStyleSheet(
+            "QFrame { background: rgba(10, 15, 28, 210); border: 1px solid rgba(51, 65, 85, 130); border-radius: 8px; }"
+        )
+        left_lay = QVBoxLayout(left_pane)
+        left_lay.setContentsMargins(6, 5, 6, 6)
+        left_lay.setSpacing(4)
+
+        left_hdr = QHBoxLayout()
+        left_hdr.setSpacing(4)
+        self.left_pane_title = QLabel("🎙️ Questions Log (0)")
+        self.left_pane_title.setFont(QFont("Segoe UI", 8, QFont.Weight.Bold))
+        self.left_pane_title.setStyleSheet("color:#7dd3fc; border:none; background:transparent;")
+        left_hint = QLabel("Click Q to view")
+        left_hint.setFont(QFont("Segoe UI", 7))
+        left_hint.setStyleSheet("color:#64748b; border:none; background:transparent;")
+        left_hdr.addWidget(self.left_pane_title)
+        left_hdr.addStretch(1)
+        left_hdr.addWidget(left_hint)
+        left_lay.addLayout(left_hdr)
+
+        self.questions_view = QTextBrowser(left_pane)
+        self.questions_view.setOpenLinks(False)
+        self.questions_view.setOpenExternalLinks(False)
+        self.questions_view.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        self.questions_view.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        self.questions_view.anchorClicked.connect(self._on_question_card_clicked)
+        self.questions_view.setStyleSheet(
+            """
+            QTextBrowser {
+                background: transparent;
+                border: none;
+                padding: 2px;
+                color: #e2e8f0;
+            }
+            QScrollBar:vertical {
+                background: rgba(15, 23, 42, 90); width: 6px; margin: 2px; border-radius: 3px;
+            }
+            QScrollBar::handle:vertical {
+                background: rgba(100, 116, 139, 155); border-radius: 3px; min-height: 24px;
+            }
+            QScrollBar::handle:vertical:hover {
+                background: rgba(56, 189, 248, 210);
+            }
+            QScrollBar::add-line:vertical, QScrollBar::sub-line:vertical { height: 0px; }
+            """
+        )
+        left_lay.addWidget(self.questions_view, stretch=1)
+
+        # ---- RIGHT PANE: Sweet & Best Answer ----
+        right_pane = QFrame(self.split_pane)
+        right_pane.setStyleSheet(
+            "QFrame { background: rgba(11, 17, 32, 215); border: 1px solid rgba(56, 189, 248, 110); border-radius: 8px; }"
+        )
+        right_lay = QVBoxLayout(right_pane)
+        right_lay.setContentsMargins(7, 5, 7, 6)
+        right_lay.setSpacing(4)
+
+        right_hdr = QHBoxLayout()
+        right_hdr.setSpacing(5)
+        self.right_pane_title = QLabel("✨ Sweet & Best Answer")
+        self.right_pane_title.setFont(QFont("Segoe UI", 8, QFont.Weight.Bold))
+        self.right_pane_title.setStyleSheet("color:#6ee7b7; border:none; background:transparent;")
+
+        self.copy_answer_btn = self._make_btn(
+            "📋 Copy Ans",
+            "QPushButton { background:rgba(30,41,59,200); color:#cbd5e1; padding:2px 7px; "
+            "border-radius:5px; border:1px solid rgba(100,116,139,100); font-size:10px; }"
+            "QPushButton:hover { border:1px solid #38bdf8; color:#ffffff; }",
+            "Copy the current answer text to clipboard",
+        )
+        self.copy_answer_btn.clicked.connect(self._copy_active_answer)
+
+        right_hdr.addWidget(self.right_pane_title)
+        right_hdr.addStretch(1)
+        right_hdr.addWidget(self.copy_answer_btn)
+        right_lay.addLayout(right_hdr)
+
+        self.answer_view = QTextBrowser(right_pane)
         self.answer_view.setOpenExternalLinks(False)
         self.answer_view.setFocusPolicy(Qt.FocusPolicy.NoFocus)
         self.answer_view.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
         self.answer_view.setStyleSheet(
             """
             QTextBrowser {
-                background: rgba(11, 17, 32, 195);
-                border: 1px solid rgba(51, 65, 85, 135);
-                border-radius: 8px;
-                padding: 8px 10px;
+                background: transparent;
+                border: none;
+                padding: 2px 4px;
                 color: #f8fafc;
             }
             QScrollBar:vertical {
@@ -1277,7 +1470,15 @@ class StealthOverlayWindow(QWidget):
             QScrollBar::add-line:vertical, QScrollBar::sub-line:vertical { height: 0px; }
             """
         )
-        card_layout.addWidget(self.answer_view, stretch=1)
+        right_lay.addWidget(self.answer_view, stretch=1)
+
+        self.split_pane.addWidget(left_pane)
+        self.split_pane.addWidget(right_pane)
+        self.split_pane.setStretchFactor(0, 34)
+        self.split_pane.setStretchFactor(1, 66)
+        self.split_pane.setSizes([310, 630])
+
+        card_layout.addWidget(self.split_pane, stretch=1)
 
         # ====================================================================
         # ROW 6B: Active Pinned Custom Context Banner (Visible when user pins context)
@@ -1414,8 +1615,8 @@ class StealthOverlayWindow(QWidget):
         footer_row.setSpacing(6)
 
         footer_text = (
-            "Ctrl+Shift+I: Type/Add Context  |  Ctrl+Shift+V: Solve Clip  |  Ctrl+Shift+N: New Chat  |  "
-            "Ctrl+Shift+D: DSA/Interview  |  Ctrl+Shift+Space: Listen/Stop  |  Ctrl+Shift+Q: Quit"
+            "Ctrl+Shift+S: Screen Solve  |  Ctrl+Shift+V: Solve Clip  |  Ctrl+Shift+I: Type Context  |  "
+            "Ctrl+Shift+N: New Chat  |  Ctrl+Shift+Space: Listen/Stop  |  Ctrl+Shift+Q: Quit"
         )
         if self._companion_url:
             footer_text += f"  |  Phone: {self._companion_url}"
@@ -1502,7 +1703,7 @@ class StealthOverlayWindow(QWidget):
             self.interview_subbar.setVisible(False)  # Question is shown cleanly inside the viewport card!
             self.track_btn.setVisible(not is_dsa)
             self.iv_explain_btn.setVisible(not is_dsa)
-            self.answer_view.setVisible(True)
+            self.split_pane.setVisible(True)
             self.pinned_context_frame.setVisible(bool(self._pinned_context))
             self.input_panel.setVisible(True)
             self.footer_label.setVisible(True)
@@ -1589,6 +1790,26 @@ class StealthOverlayWindow(QWidget):
         self._on_change_approach(self._selected_approach)
         self._flush_viewport_render()
 
+    def _handle_toggle_web_mode(self) -> None:
+        if self._on_toggle_web_mode is not None:
+            self._web_all_mode = bool(self._on_toggle_web_mode())
+        else:
+            self._web_all_mode = not self._web_all_mode
+        btn_base = (
+            "QPushButton { padding:4px 9px; border-radius:6px; border:1px solid rgba(148,163,184,75); }"
+            "QPushButton:hover { border:1px solid #38bdf8; }"
+        )
+        if self._web_all_mode:
+            self.web_btn.setText("🌐 Web: ALL")
+            self.web_btn.setStyleSheet(
+                btn_base + "QPushButton { background:rgba(3,105,161,215); color:#e0f2fe; }"
+            )
+        else:
+            self.web_btn.setText("⚡ Web: FAST")
+            self.web_btn.setStyleSheet(
+                btn_base + "QPushButton { background:rgba(6,78,59,215); color:#a7f3d0; }"
+            )
+
     def _toggle_explain_style(self) -> None:
         self._explain_style = "Hinglish" if self._explain_style == "English" else "English"
         self.explain_btn.setText(f"🗣 {self._explain_style}")
@@ -1596,6 +1817,38 @@ class StealthOverlayWindow(QWidget):
             self.iv_explain_btn.setText(f"🗣 {self._explain_style}")
         self._on_change_explain_style(self._explain_style)
         self._flush_viewport_render()
+
+    def _on_question_card_clicked(self, url: QUrl) -> None:
+        raw = url.toString()
+        if raw.startswith("turn:"):
+            try:
+                idx = int(raw.split(":", 1)[1])
+            except ValueError:
+                return
+            active_sess = self._get_active_session() if self._get_active_session else None
+            if active_sess is None or not (0 <= idx < len(active_sess.turns)):
+                return
+            total = len(active_sess.turns)
+            self._focused_turn_idx = None if idx == (total - 1) else idx
+            self._flush_viewport_render()
+            self.answer_view.verticalScrollBar().setValue(0)
+
+    def _copy_active_answer(self) -> None:
+        active_sess = self._get_active_session() if self._get_active_session else None
+        text_to_copy = ""
+        if active_sess and active_sess.turns:
+            total = len(active_sess.turns)
+            idx = (total - 1) if self._focused_turn_idx is None else min(total - 1, self._focused_turn_idx)
+            text_to_copy = active_sess.turns[idx].answer.strip()
+        elif self._raw_answer:
+            text_to_copy = self._raw_answer.strip()
+        if not text_to_copy:
+            self.set_status("No answer in current turn yet!")
+            return
+        QApplication.clipboard().setText(text_to_copy)
+        self.copy_answer_btn.setText("✓ Copied!")
+        self.set_status("Copied active answer to clipboard!")
+        QTimer.singleShot(1400, lambda: self.copy_answer_btn.setText("📋 Copy Ans"))
 
     def _step_turn(self, delta: int) -> None:
         active_sess = self._get_active_session() if self._get_active_session else None
@@ -1885,6 +2138,28 @@ class StealthOverlayWindow(QWidget):
             return
         self._on_submit_text(clip_text)
 
+    def _solve_from_screen(self) -> None:
+        if self._hidden_by_user:
+            self._toggle_visibility()
+        if self._collapsed:
+            self._toggle_collapse()
+
+        if self._on_screen_solve is None:
+            self.set_status("Screen Solve callback not wired.")
+            return
+
+        user_note = self.prompt_box.toPlainText().strip() if hasattr(self, "prompt_box") else ""
+        if user_note:
+            self.prompt_box.clear()
+        self._release_typing_focus()
+
+        self.set_status("📸 Capturing open screen...")
+        jpeg_bytes, png_bytes = capture_clean_screen_images(self)
+        if not jpeg_bytes and not png_bytes:
+            self.set_status("Screen capture failed — check display permissions.")
+            return
+        self._on_screen_solve(jpeg_bytes, png_bytes, user_note)
+
     def _copy_solution_code(self) -> None:
         lang_tag = ""
         code_str = ""
@@ -2113,7 +2388,7 @@ class StealthOverlayWindow(QWidget):
         self.dsa_toolbar_frame.setVisible((not self._collapsed) and is_dsa)
         self.jump_bar_frame.setVisible((not self._collapsed) and is_dsa)
         self.interview_subbar.setVisible(False)
-        self.answer_view.setVisible(not self._collapsed)
+        self.split_pane.setVisible(not self._collapsed)
         self.pinned_context_frame.setVisible((not self._collapsed) and bool(self._pinned_context))
         self.input_panel.setVisible(not self._collapsed)
         self.footer_label.setVisible(not self._collapsed)
@@ -2134,6 +2409,8 @@ class StealthOverlayWindow(QWidget):
             self._on_primary_action()
         elif hk_id == HOTKEY_CLIPBOARD_SOLVE:
             self._solve_from_clipboard()
+        elif hk_id == HOTKEY_SCREEN_SOLVE:
+            self._solve_from_screen()
         elif hk_id == HOTKEY_NEW_CHAT:
             if self._hidden_by_user:
                 self._toggle_visibility()
@@ -2199,6 +2476,7 @@ class StealthOverlayWindow(QWidget):
             self._rec_timer.stop()
             self._update_listen_button_for_mode()
         self._refresh_stealth_badge()
+        self._flush_questions_pane(scroll_to_bottom=recording)
 
     def _update_listen_button_for_mode(self) -> None:
         btn_base = (
@@ -2258,13 +2536,45 @@ class StealthOverlayWindow(QWidget):
             preview = preview[:172] + "..."
         self.question_label.setText(f"Q: {preview}")
 
+    def _flush_questions_pane(self, scroll_to_bottom: bool = False) -> None:
+        if not hasattr(self, "questions_view"):
+            return
+        active_sess = self._get_active_session() if self._get_active_session else None
+        total = len(active_sess.turns) if active_sess else 0
+        self.left_pane_title.setText(f"🎙️ Questions Log ({total})")
+
+        q_sb = self.questions_view.verticalScrollBar()
+        saved_q_scroll = q_sb.value()
+        q_html = render_questions_log_html(
+            active_sess,
+            focused_turn_index=self._focused_turn_idx,
+            font_size_px=self._font_size_px,
+            is_recording=self._is_recording_manual,
+            is_streaming=self._is_streaming,
+        )
+        if q_html == self._last_q_html:
+            return
+        self._last_q_html = q_html
+        self.questions_view.setHtml(q_html)
+        if scroll_to_bottom or self._focused_turn_idx is None:
+            q_sb.setValue(q_sb.maximum())
+        else:
+            q_sb.setValue(saved_q_scroll)
+
     def _flush_viewport_render(self) -> None:
         sb = self.answer_view.verticalScrollBar()
         saved_scroll = sb.value()
         self._update_turn_nav_labels()
+        self._flush_questions_pane(scroll_to_bottom=False)
 
         active_sess = self._get_active_session() if self._get_active_session else None
         if active_sess is not None:
+            total = len(active_sess.turns)
+            if total > 0:
+                cur = (total - 1) if self._focused_turn_idx is None else min(total - 1, self._focused_turn_idx)
+                self.right_pane_title.setText(f"✨ Sweet & Best Answer (Q{cur + 1})")
+            else:
+                self.right_pane_title.setText("✨ Sweet & Best Answer")
             rendered = render_session_html(
                 active_sess,
                 ui_mode=self._ui_mode,
@@ -2278,6 +2588,7 @@ class StealthOverlayWindow(QWidget):
         elif self._raw_answer:
             rendered = markdown_to_hud_html(self._raw_answer, font_size_px=self._font_size_px)
         else:
+            self.right_pane_title.setText("✨ Sweet & Best Answer")
             rendered = render_session_html(
                 None,
                 ui_mode=self._ui_mode,
@@ -2301,7 +2612,14 @@ class StealthOverlayWindow(QWidget):
         self.answer_view.verticalScrollBar().setValue(0)
 
     def append_answer_delta(self, delta: str) -> None:
+        was_empty = len(self._raw_answer) == 0
         self._raw_answer += delta
+        # Flush the very first streaming chunk immediately (0ms delay!) so user starts reading right away
+        if was_empty:
+            if self._render_timer.isActive():
+                self._render_timer.stop()
+            self._flush_viewport_render()
+            return
         if not self._render_timer.isActive():
             self._render_timer.start()
 

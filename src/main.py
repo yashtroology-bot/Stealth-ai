@@ -20,6 +20,7 @@ from src.config import (
     save_ui_prefs,
 )
 from src.rag_memory import MongoHybridRagEngine
+from src.screen_solver import ScreenVisionAnalyzer
 from src.search_service import LiveSearchService
 from src.session_store import ChatSessionManager, DSA_LANGUAGES, EXPLAIN_STYLES
 from src.stealth_overlay import StealthOverlayWindow, UiBridge
@@ -58,6 +59,7 @@ class MeetingAssistantCoordinator:
 
         self.ui_mode = initial_ui_mode if initial_ui_mode in {"dsa", "interview"} else "dsa"
         self.auto_answer = settings.auto_answer_enabled
+        self.web_search_all = False  # FAST mode by default: zero 1.9s web stall on spoken interview/resume questions!
         self.sessions = ChatSessionManager(
             initial_mode=self.ui_mode,
             context_ttl_minutes=settings.chat_context_ttl_minutes,
@@ -85,6 +87,9 @@ class MeetingAssistantCoordinator:
             enabled=settings.enable_rag_memory,
             mongodb_uri=settings.mongodb_uri,
             db_name=settings.mongodb_db_name,
+        )
+        self.screen_analyzer = ScreenVisionAnalyzer(
+            openrouter_api_key=settings.openrouter_api_key,
         )
         self.brain = OpenRouterBrain(
             api_key=settings.openrouter_api_key,
@@ -267,6 +272,16 @@ class MeetingAssistantCoordinator:
         self.brain.dsa_approach = approach
         self.bridge.status_changed.emit(f"DSA Approach Mode: {approach}")
 
+    def toggle_web_search_mode(self) -> bool:
+        self.web_search_all = not self.web_search_all
+        label = (
+            "🌐 Web: ALL (Searches Google on every question)"
+            if self.web_search_all
+            else "⚡ Web: FAST (Sub-second answers; auto-searches latest topics only)"
+        )
+        self.bridge.status_changed.emit(label)
+        return self.web_search_all
+
     def set_explain_style(self, style: str) -> None:
         if style in EXPLAIN_STYLES:
             self.brain.explain_style = style
@@ -419,6 +434,78 @@ class MeetingAssistantCoordinator:
             self.companion.update(question=cleaned)
         self._executor.submit(self._generate_answer_for_text, cleaned, "", False)
 
+    def submit_screen_capture(
+        self,
+        jpeg_bytes: bytes,
+        png_bytes: bytes = b"",
+        user_note: str = "",
+    ) -> None:
+        if not jpeg_bytes and not png_bytes:
+            self.bridge.status_changed.emit("Screen capture was empty — try again!")
+            return
+        if self.audio.is_manual_recording:
+            self.audio.cancel_manual_recording()
+            self.bridge.recording_state_changed.emit(False)
+
+        note_clean = user_note.strip()
+        preview_q = f"📸 Analyzing open screen... ({note_clean})" if note_clean else "📸 Analyzing open screen for question..."
+        self.bridge.question_updated.emit(preview_q)
+        self.bridge.answer_started.emit("📸 Reading open screen (Vision AI + OCR)...")
+        self._executor.submit(self._process_screen_capture, jpeg_bytes, png_bytes, note_clean)
+
+    def _process_screen_capture(
+        self,
+        jpeg_bytes: bytes,
+        png_bytes: bytes,
+        user_note: str,
+    ) -> None:
+        try:
+            res = self.screen_analyzer.analyze_screen(
+                jpeg_bytes=jpeg_bytes,
+                png_bytes=png_bytes,
+                user_note=user_note,
+                preferred_language=self.brain.dsa_language,
+            )
+        except Exception as exc:
+            self.bridge.status_changed.emit("Screen Solve failed")
+            self.bridge.answer_error.emit(f"**Screen Solve Error:** {exc}")
+            return
+
+        extracted = res.extracted_text.strip()
+        if not extracted and not user_note:
+            self.bridge.status_changed.emit("No readable text found on screen")
+            self.bridge.answer_error.emit(
+                "**Screen Solve:** Could not detect any readable question or code on the open screen."
+            )
+            return
+
+        q_type = (res.question_type or "INTERVIEW").upper()
+        title = res.title.strip() or "Screen Question"
+        parts = [f"[Screen {q_type}: {title}]"]
+        if extracted:
+            parts.append(extracted)
+        if user_note:
+            parts.append(f"[My Note / Extra Context]: {user_note}")
+        question_text = "\n\n".join(parts)
+
+        self.transcriber.record_turn(question_text)
+        self.bridge.question_updated.emit(question_text)
+        if self.companion:
+            self.companion.update(question=question_text)
+
+        force_dsa_override: bool | None = None
+        if q_type == "CODING":
+            force_dsa_override = True
+        elif q_type in {"MCQ", "INTERVIEW", "ERROR"}:
+            force_dsa_override = False
+
+        self._generate_answer_for_text(
+            question_text,
+            "",
+            force_fresh_dsa_search=(q_type == "CODING"),
+            force_dsa_override=force_dsa_override,
+        )
+
     def clear_all(self) -> None:
         if self._current_cancel is not None:
             self._current_cancel.set()
@@ -503,6 +590,7 @@ class MeetingAssistantCoordinator:
         question_text: str,
         earlier_ctx: str,
         force_fresh_dsa_search: bool = False,
+        force_dsa_override: bool | None = None,
     ) -> None:
         with self._stream_lock:
             if self._current_cancel is not None:
@@ -529,7 +617,11 @@ class MeetingAssistantCoordinator:
             )
         )
 
-        is_dsa = (current_ui_mode == "dsa") or self.brain.is_coding_prompt(question_text)
+        is_dsa = (
+            force_dsa_override
+            if force_dsa_override is not None
+            else ((current_ui_mode == "dsa") or self.brain.is_coding_prompt(question_text))
+        )
         if is_dsa:
             is_cross_question = bool(prior_history) and not is_new_problem
         else:
@@ -597,7 +689,12 @@ class MeetingAssistantCoordinator:
                         if session_id == self.sessions.active_id:
                             self.bridge.sessions_updated.emit()
             elif len(question_text) < 360 and not self.brain.is_logistics_only(question_text):
-                search_ctx, search_provider = self.search_service.search_formatted(question_text)
+                need_web = (
+                    self.web_search_all
+                    or self.search_service.should_search_fast_interview(question_text)
+                )
+                if need_web:
+                    search_ctx, search_provider = self.search_service.search_formatted(question_text)
 
         if cancel_event.is_set():
             return
@@ -724,6 +821,7 @@ def main() -> int:
         on_primary_action=coordinator.handle_primary_action,
         on_cancel_listen=coordinator.cancel_manual_listen,
         on_submit_text=coordinator.submit_pasted_or_typed_question,
+        on_screen_solve=coordinator.submit_screen_capture,
         on_toggle_auto=coordinator.toggle_auto_mode,
         on_cycle_track=coordinator.cycle_interview_track,
         on_clear=coordinator.clear_all,
@@ -736,6 +834,7 @@ def main() -> int:
         on_resolve_in_language=coordinator.resolve_active_in_language,
         on_change_approach=coordinator.set_dsa_approach,
         on_change_explain_style=coordinator.set_explain_style,
+        on_toggle_web_mode=coordinator.toggle_web_search_mode,
         on_set_custom_context=coordinator.set_custom_user_context,
         on_connect_mongodb=coordinator.connect_mongodb_uri,
         on_ingest_resume=coordinator.ingest_resume_input,
