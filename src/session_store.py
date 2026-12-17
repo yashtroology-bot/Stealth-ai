@@ -9,10 +9,11 @@ DSA_LANGUAGES: list[str] = [
     "JavaScript",
     "TypeScript",
     "React/TS",
-    "PHP",
-    "C++",
+    "Go",
     "Python",
+    "C++",
     "Java",
+    "PHP",
 ]
 
 DSA_APPROACHES: list[str] = [

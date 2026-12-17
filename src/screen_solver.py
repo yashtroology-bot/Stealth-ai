@@ -83,7 +83,13 @@ class ScreenVisionAnalyzer:
 
     def __init__(self, *, openrouter_api_key: str = "") -> None:
         self.openrouter_api_key = openrouter_api_key.strip()
-        self._http = httpx.Client(timeout=httpx.Timeout(24.0, connect=5.0))
+        try:
+            self._http = httpx.Client(
+                timeout=httpx.Timeout(24.0, connect=5.0),
+                transport=httpx.HTTPTransport(local_address="0.0.0.0"),
+            )
+        except Exception:
+            self._http = httpx.Client(timeout=httpx.Timeout(24.0, connect=5.0))
 
     @property
     def has_openrouter(self) -> bool:

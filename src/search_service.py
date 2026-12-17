@@ -122,7 +122,7 @@ class LiveSearchService:
         enabled: bool = True,
         serper_api_key: str = "",
         tavily_api_key: str = "",
-        timeout_sec: float = 1.9,
+        timeout_sec: float = 3.0,
         dsa_timeout_sec: float = 8.5,
     ) -> None:
         self.enabled = enabled
@@ -130,11 +130,20 @@ class LiveSearchService:
         self.tavily_api_key = tavily_api_key
         self.timeout_sec = timeout_sec
         self.dsa_timeout_sec = dsa_timeout_sec
-        self._http = httpx.Client(
-            timeout=3.2,
-            follow_redirects=True,
-            headers={"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64)"},
-        )
+        try:
+            v4_transport = httpx.HTTPTransport(local_address="0.0.0.0")
+            self._http = httpx.Client(
+                timeout=3.5,
+                follow_redirects=True,
+                transport=v4_transport,
+                headers={"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64)"},
+            )
+        except Exception:
+            self._http = httpx.Client(
+                timeout=3.5,
+                follow_redirects=True,
+                headers={"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64)"},
+            )
         self._executor = concurrent.futures.ThreadPoolExecutor(
             max_workers=4, thread_name_prefix="WebSearch"
         )
@@ -207,21 +216,23 @@ class LiveSearchService:
                 break
             q = updated
         q = re.sub(
-            r"^(?:how\s+(?:do|can|would|to)\s+(?:you|we)\s+|what\s+(?:is|are)\s+(?:the\s+)?)",
+            r"^(?:is it possible to\s+|can (?:we|i|you)\s+|how\s+(?:do|can|would|to)\s+(?:you|we)\s+|what\s+(?:is|are)\s+(?:the\s+)?)",
             "",
             q,
             flags=re.IGNORECASE,
         ).strip(" ?!.,")
         stop = {
             "so", "basically", "actually", "please", "tell", "me", "the", "a", "an",
-            "in", "your", "opinion", "under", "when", "with", "that", "this", "and",
+            "from", "your", "opinion", "under", "when", "with", "that", "this", "and",
+            "for", "into", "about",
         }
         words = [w.strip(".,?!") for w in q.split() if w.strip(".,?!")]
-        if len(words) > 7:
-            core = [w for w in words if w.lower() not in stop][:7]
-            q = " ".join(core or words[:7])
-        elif 2 <= len(words) <= 5 and not re.search(r"\b(interview|architecture|production|leetcode)\b", q, re.I):
-            q = f"{q} architecture best practices"
+        core = [w for w in words if w.lower() not in stop]
+        if len(core) >= 2:
+            # Always preserve critical tech/language tokens even on longer questions (e.g., "in Go", "in Python")
+            q = " ".join(core[:9])
+        elif len(words) > 8:
+            q = " ".join(words[:8])
         return q.strip(" ?!.,")
 
     @classmethod

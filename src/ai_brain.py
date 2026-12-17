@@ -20,9 +20,9 @@ SPOKEN_CROSS_QUESTION_HINT_RE = re.compile(
     r"\b(in|on|for|with|about)\s+(that|this|those|your\s+previous|the\s+same)\b|"
     r"\byou\s+(mentioned|said|used|wrote|explained|fixed|talked)\b|"
     r"\bi('ve|\s+have)?\s+seen\s+that\b|"
-    r"\bwhat\s+(if|about|was\s+that|happens\s+if|happens\s+when)\b|"
+    r"\bwhat\s+(if|about|was\s+that|happens\s+if|happens\s+when|else)\b|"
     r"\bcan\s+(we|you)\s+(also|do\s+that|avoid|optimize|explain\s+(that|what\s+was))\b|"
-    r"\b(elaborate|clarify|deeper|more\s+detail|example\s+of\s+that|simple\s+words|in\s+short|in\s+my\s+project)\b|"
+    r"\b(elaborate|clarify|deeper|more\s+detail|tell\s+me\s+more|how\s+so|example\s+of\s+that|give\s+(?:me\s+)?an\s+example|any\s+(?:other\s+)?(?:edge\s+cases?|examples?|way|issues?)|simple\s+words|in\s+short|in\s+my\s+project)\b|"
     r"\b(isme|iske|uska|usme|aisa\s+kyu|kaise\s+kaam|aur\s+detail|hindi|hinglish)\b)",
     re.IGNORECASE,
 )
@@ -43,14 +43,17 @@ EXPERIENCE_INTENT_RE = re.compile(
     r"\btell me about a (?:time|challenge|bug|system|feature)\b|"
     r"\bbiggest (?:challenge|achievement|strength|weakness)\b|"
     r"\bwhy should we hire you\b|"
-    r"\b(?:scalepart|cognitivo|omnirag|singularies|troology)\b)",
+    r"\b(?:scalepart|cognitivo|omnirag|singularies|troology|rahat\s*sewa|upsdma|monday\.com|paypal|insightrag|webhook\s*engine|delivery\s*engine|ai-rag-project)\b)",
     re.IGNORECASE,
 )
 
 DEEP_INTENT_RE = re.compile(
     r"(\binternally\b|\bunder the hood\b|\binternal architecture\b|\bsystem design\b|\bdesign a (?:scalable|distributed|system|platform|rag)\b|"
+    r"\b(?:suppose|imagine|assume|scenario|what if|what happens (?:if|when)|how would you (?:handle|debug|fix|design|solve|prevent))\b|"
+    r"\b(?:crash(?:es|ed|ing)?|fails?|goes down|memory leak|bottleneck|timeout|slow query|cache stampede|duplicate)\b|"
     r"\bscale to\b|\bmillions of\b|\bhigh availability\b|\bfailover\b|\btrade[- ]?offs?\b|"
-    r"\bquantization\b|\blora\b|\bqlora\b|\bvllm\b|\battention mechanism\b|\bbackpropagation\b|"
+    r"\brace condition\b|\bdeadlock\b|\bdead[- ]?letter\b|\bbehave under failure\b|\bincreased scale\b|"
+    r"\bsix months\b|\bmaintainable\b|\bquantization\b|\blora\b|\bqlora\b|\bvllm\b|\battention mechanism\b|\bbackpropagation\b|"
     r"\bevent loop phases\b|\bfiber\b|\breconciliation\b|\bragas\b|\bhallucinations?\b|\bobservability\b|"
     r"\bexplain step by step\b|\bin detail\b|\bdeep dive\b)",
     re.IGNORECASE,
@@ -58,14 +61,21 @@ DEEP_INTENT_RE = re.compile(
 
 BASIC_INTENT_RE = re.compile(
     r"(?:^\s*(?:what is|what are|what's|whats|define|explain|difference between|diff between|"
-    r"how does .* differ|why do we use|when do we use|can you tell me what|what does .* do|what do you mean by)\b|"
+    r"how does .* differ|why do we use|when do we use|can you tell me what|what does .* do|what do you mean by|"
+    r"is it possible|can we|does\s+\w+|do\s+\w+)\b|"
     r"\bvs\.?\b|\bversus\b)",
+    re.IGNORECASE,
+)
+
+COMPARISON_INTENT_RE = re.compile(
+    r"(\bdifference between\b|\bdiff between\b|\bcompare\b|\bcomparison\b|\bvs\.?\b|\bversus\b|\bhow does .* differ\b)",
     re.IGNORECASE,
 )
 
 TECH_QUESTION_OVERRIDE_RE = re.compile(
     r"(\b(explain|difference|experience|what\s+is|how\s+does|how\s+do|why|which|describe|walk\s+me)\b|"
-    r"\b(react|redux|material\s*ui|styled|tailwind|graphql|rest|pagination|ci/cd|docker|node|javascript|typescript|css|html|api|cache|caching|hook|state)\b)",
+    r"\b(react|svelte|redux|material\s*ui|styled|tailwind|graphql|rest|pagination|ci/cd|gitlab|docker|node|javascript|typescript|css|html|api|cache|caching|hook|state|"
+    r"golang|go|echo|goroutine|channel|waitgroup|mutex|python|fastapi|django|gil|threading|multiprocessing|celery|rabbitmq|redis|linux|prometheus|grafana)\b)",
     re.IGNORECASE,
 )
 
@@ -80,10 +90,10 @@ CODE_MODIFICATION_FOLLOWUP_RE = re.compile(
 )
 
 CODING_DETECTION_RE = re.compile(
-    r"(```|\bdef\s+\w+|\bfunction\s+\w+|\bclass\s+\w+|\bconst\s+\w+\s*=|"
+    r"(```|\bdef\s+\w+\s*\(|\bfunc\s+(?:\([^)]+\)\s*)?\w+\s*\(|\bfunction\s+\w+\s*\(|\bclass\s+\w+\s*[:({]|\bconst\s+\w+\s*=|"
     r"\bSELECT\s+.+\bFROM\b|\bleetcode\b|\btime complexity\b|\bspace complexity\b|"
-    r"\b(write|create|build|solve)\b.{0,45}\b(function|component|hook|endpoint|middleware|program|query|code|algorithm|dockerfile|problem)\b|"
-    r"\bimplement\b|\barray\b|\bsubarray\b|\bsubstring\b|\blinked list\b|\bbinary tree\b|\bbinary search\b|"
+    r"\b(write|create|build|solve|fix)\b.{0,45}\b(function|component|hook|endpoint|middleware|program|query|code|algorithm|dockerfile|problem|worker\s*pool|race\s*condition|goroutine|api)\b|"
+    r"\bimplement\b|\bworker\s*pool\b|\barray\b|\bsubarray\b|\bsubstring\b|\blinked list\b|\bbinary tree\b|\bbinary search\b|"
     r"\bdynamic programming\b|\bsliding window\b|\btwo pointers?\b|\bmonotonic\b|\bheap\b|\bgraph\b|\bbfs\b|\bdfs\b|"
     r"\bpalindrome\b|\bknapsack\b|\btrie\b|\bbacktracking\b|\bgreedy\b|\bintervals?\b|"
     r"\bcustom hook\b|\bdebounce\b|\bthrottle\b|"
@@ -91,22 +101,27 @@ CODING_DETECTION_RE = re.compile(
     re.IGNORECASE,
 )
 
+CONCEPTUAL_TRIVIA_NO_DSA_RE = re.compile(
+    r"^\s*(?:is it possible|can we|can you return|does\s+\w+|do\s+\w+|are\s+\w+|what is|what are|what's|why does|why do|difference between)\b",
+    re.IGNORECASE,
+)
+
 TRACK_ORDER = ["ALL 3", "MERN/FS", "AI ENG", "FRONTEND"]
 
 TRACK_PERSONAS: dict[str, str] = {
     "ALL 3": (
-        "Frontend & Full-Stack Developer (3.9 years experience: JavaScript ES6+, TypeScript, React.js, Next.js, "
-        "Redux Toolkit, Zustand, TanStack React Query, Tailwind CSS, Material UI, Storybook, HTML5, CSS, "
-        "Node.js, Express, REST & GraphQL APIs, MongoDB, PostgreSQL, Redis, Docker, GitHub Actions CI/CD, RAG/LLMs)."
+        "SDE - I Full Stack Engineer (3.9 years experience: React.js, Svelte 5, TypeScript, JavaScript ES6+, HTML5/CSS3, "
+        "Golang & Echo Framework (goroutines, channels, Mutex/WaitGroup), Python (FastAPI, Django, threading vs multiprocessing, Celery), "
+        "Redis (cache, TTL, Streams, Pub/Sub), RabbitMQ (exchanges, routing keys, ACKs, retries), Node.js, PostgreSQL, MongoDB, Docker, GitLab CI/CD, Linux/Ubuntu)."
     ),
     "MERN/FS": (
-        "Full-Stack / MERN Developer (MongoDB, Express.js, React, Next.js, Node.js, TypeScript, PostgreSQL, Redis, Docker, REST/GraphQL, CI/CD)."
+        "Full-Stack Backend & Queues Engineer (Golang/Echo, Python/FastAPI/Django, Node.js, TypeScript, Redis, RabbitMQ, Celery, BullMQ, PostgreSQL, MongoDB, Docker)."
     ),
     "AI ENG": (
-        "AI & Full-Stack Engineer (TypeScript, Python, FastAPI, Node.js, React, LLMs, Streaming SSE, Hybrid RAG, Vector DBs)."
+        "AI & Distributed Systems Engineer (Python, FastAPI, Golang microservices, Redis/BullMQ/Celery async pipelines, Hybrid RAG, LLMs, SSE Streaming)."
     ),
     "FRONTEND": (
-        "Frontend Developer (React 18, Next.js, Remix SSR, TypeScript, JavaScript ES6+, Redux Toolkit, TanStack Query, Tailwind CSS, Material UI, Storybook, Web Performance & WCAG Accessibility)."
+        "Frontend Engineer (React 18, Next.js, Svelte 5 Runes, TypeScript, JavaScript ES6+, HTML5, CSS3, REST/GraphQL Integration, Async JS & Web Performance)."
     ),
 }
 
@@ -145,7 +160,9 @@ LANGUAGE_CODE_RULES: dict[str, tuple[str, str]] = {
     ),
     "Go": (
         "go",
-        "Write clean, idiomatic Go LeetCode solution function using standard slices, maps, and `container/heap` when needed.",
+        "Write clean, idiomatic Go code: use explicit `if err != nil` error handling, `context.Context` for timeouts/cancellation, "
+        "standard slices/maps/`container/heap` for LeetCode, `labstack/echo/v4` for REST handlers, and `goroutines`, channels, "
+        "`sync.WaitGroup`, or `sync.Mutex` safely (no race conditions or leaked goroutines).",
     ),
 }
 
@@ -246,14 +263,22 @@ class OpenRouterBrain:
         self.explain_style: str = "English"
         self.custom_user_context: str = ""
 
-        self._http = httpx.Client(
-            timeout=httpx.Timeout(38.0, connect=4.5, read=15.0),
-            limits=httpx.Limits(
-                max_keepalive_connections=6,
-                max_connections=12,
-                keepalive_expiry=20.0,
-            ),
+        limits = httpx.Limits(
+            max_keepalive_connections=6,
+            max_connections=12,
+            keepalive_expiry=20.0,
         )
+        try:
+            self._http = httpx.Client(
+                timeout=httpx.Timeout(38.0, connect=4.5, read=15.0),
+                limits=limits,
+                transport=httpx.HTTPTransport(local_address="0.0.0.0"),
+            )
+        except Exception:
+            self._http = httpx.Client(
+                timeout=httpx.Timeout(38.0, connect=4.5, read=15.0),
+                limits=limits,
+            )
         self._discovered_free: list[str] | None = None
 
     @property
@@ -403,6 +428,36 @@ class OpenRouterBrain:
         if TECH_QUESTION_OVERRIDE_RE.search(q):
             return False
         return bool(LOGISTICS_NON_QUESTION_RE.search(q))
+
+    @staticmethod
+    def detect_explicit_coding_language(question: str) -> str | None:
+        """
+        Auto-detects if the interviewer/prompt explicitly specifies a language or framework
+        (e.g. Go/Echo/goroutine -> 'Go', Python/FastAPI/Django/Celery -> 'Python', React/TSX -> 'React/TS')
+        so even an inexperienced candidate always gets code in the EXACT requested stack!
+        """
+        q = question.strip()
+        if not q:
+            return None
+        if re.search(
+            r"\b(?:golang|in\s+go\b|echo\s+framework|goroutines?|buffered\s+channels?|sync\.waitgroup|sync\.mutex|func\s+\w+\()\b",
+            q,
+            re.IGNORECASE,
+        ):
+            return "Go"
+        if re.search(
+            r"\b(?:in\s+python|python\s*3?|fastapi|django|celery|multiprocessing|threading\.lock|def\s+\w+\()\b",
+            q,
+            re.IGNORECASE,
+        ):
+            return "Python"
+        if re.search(r"\b(?:react|useeffect|usestate|custom\s+hook|\.tsx)\b", q, re.IGNORECASE):
+            return "React/TS"
+        if re.search(r"\b(?:in\s+typescript|typescript)\b", q, re.IGNORECASE):
+            return "TypeScript"
+        if re.search(r"\b(?:in\s+javascript|javascript)\b", q, re.IGNORECASE):
+            return "JavaScript"
+        return None
 
     @staticmethod
     def detect_spoken_depth(question: str, is_cross_question: bool = False) -> str:
@@ -566,6 +621,7 @@ class OpenRouterBrain:
         is_followup: bool = False,
         explain_style: str = "English",
         spoken_depth: str = "basic",
+        is_comparison: bool = False,
     ) -> str:
         track_desc = TRACK_PERSONAS.get(self.active_track, TRACK_PERSONAS["ALL 3"])
         continuity_rules = (
@@ -573,27 +629,31 @@ class OpenRouterBrain:
             "You may see 1–2 recent turns from this call in the chat history. Classify the interviewer's new input FIRST:\n"
             "  • **A) TRUE CROSS-QUESTION / FOLLOW-UP** on the topic JUST discussed:\n"
             "    -> Answer the exact cross-question directly in simple, natural everyday English, staying consistent with what you just said.\n"
+            "    -> Answer the exact follow-up directly and cleanly, staying consistent with what you just explained.\n"
             "  • **B) NEW / DIFFERENT TOPIC** inside the same chat:\n"
             "    -> Treat it as a **100% FRESH question**! Completely IGNORE previous turns — NEVER mix earlier topics into the new answer!\n"
             "  • **C) CASUAL / LOGISTICS / INCOMPLETE PREAMBLE**:\n"
             "    -> Do NOT invent an explanation! Output ONLY `## 💬 Say This` with 1 natural sentence.\n\n"
+            "    -> Output ONLY 1 natural spoken line.\n\n"
             if is_followup
             else (
                 "INCOMPLETE PREAMBLE / CASUAL INSTRUCTION RULE:\n"
                 "- If the interviewer is only setting up a scenario/time limit or coordinating screen/notepad without asking an actual question yet, "
                 "do NOT invent a technical essay — output ONLY `## 💬 Say This` with 1 natural sentence.\n\n"
+                "- If the interviewer is only setting up a scenario/time limit or coordinating screen/notepad without asking a question yet, "
+                "output ONLY 1 natural spoken line.\n\n"
             )
         )
         hinglish_note = (
             "\n\n## 🧠 Simple Meaning (Hinglish — For You)\n"
-            "Add 1–2 super easy Hinglish lines explaining the core idea in plain words so you immediately feel confident saying it out loud!"
+            "Add 1–2 super easy Hinglish lines so you grasp the exact concept instantly."
             if explain_style == "Hinglish"
             else ""
         )
         persona_header = (
-            f"You are a natural, down-to-earth live interview partner helping a {self.candidate_role}.\n"
+            f"You are an accurate, ChatGPT / Google AI Mode quality interview assistant helping a {self.candidate_role}.\n"
             f"Background Skills:\n{track_desc}\n"
-            f"Spoken Language: {self.answer_language}.\n\n"
+            f"Answer Language: {self.answer_language}.\n\n"
             f"{continuity_rules}"
         )
 
@@ -601,68 +661,71 @@ class OpenRouterBrain:
             return (
                 persona_header
                 + "MODE: CLEAR CODE REVIEW & BUG EXPLANATION\n"
-                "1. **🗣️ What to Say First (1–2 simple sentences):** Clearly state the main bug/issue in plain English.\n"
-                "2. **🔑 Key Issues Found (2–4 short bullets):** Exact bug, edge case, or performance/security fix.\n"
-                "3. **💻 Clean Fixed Code:** Minimal, bug-free corrected code."
+                "1. Direct 1–2 sentence summary of the bug/issue.\n"
+                "2. 2–4 crisp bullet points for exact bugs & fixes.\n"
+                "3. Clean fixed code block."
             )
 
-        human_voice_rules = (
-            "HUMAN INTERVIEW VOICE RULES (CRITICAL — MAKE IT SOUND LIKE A REAL PERSON TALKING, NOT AN AI ESSAY!):\n"
-            "1. **ANSWER WHAT THE INTERVIEWER ACTUALLY WANTS TO HEAR:** Match their exact level! Never give a heavy architectural lecture when they asked a simple check.\n"
-            "2. **WRITE LIKE REAL HUMAN SPEECH (READ-ALOUD TEST):** If the candidate reads your answer word-for-word on a call, it must sound relaxed, natural, and conversational — short 10–16 word sentences, everyday words (`Basically`, `So the simple idea is`, `The main difference is`, `In everyday work...`).\n"
-            "3. **STRICTLY BANNED AI-SOUNDING PHRASES:** NEVER say `'In production, I...'`, `'I treat X as the backbone'`, `'crucial paradigm'`, `'seamless scalability'`, `'robust architecture'`, `'leverage'`, `'delve'`, or robotic textbook definitions!\n"
-            "4. **AUTO-FIX VOICE TYPOS:** Live speech transcripts can mishear tech terms — infer obvious terms naturally (`'re-accory caching'` = `React Query caching`, `'laura / q-laura'` = `LoRA / QLoRA`, `'v-llm'` = `vLLM`, `'chroma db'` = `ChromaDB`, `'lang graph'` = `LangGraph`, `'ragas'` = `RAGAS`).\n"
-            "5. **100% RESUME HONESTY:** ONLY mention projects/companies/numbers that appear in `[Candidate's Real Resume]` below (if provided). NEVER invent fake percentages, tools, or companies.\n"
+        core_rules = (
+            "STYLE & ACCURACY RULES (THINK LIKE GOOGLE AI OVERVIEW / CHATGPT):\n"
+            "1. **MATCHED QUESTION BANK / PROJECT PDF TAKES #1 PRIORITY:** When `[Matched Project Deep-Dive & Question Bank]` is provided below, follow its **exact Definition, exact In-My-Project architecture/files/metrics (`Webhook Engine` / `InsightRAG`), and clean structured format** faithfully! Never override or contradict facts from the user's matched Q&A docs.\n"
+            "2. **NO FORCED ANALOGIES OR FAKE HEADERS:** Do NOT invent silly analogies like 'expiration date on milk', 'busy kitchen', or 'small box'. Answer cleanly, directly, and naturally like ChatGPT / Google AI Overview.\n"
+            "3. **USE GOOGLE / WEB SEARCH DIRECTLY:** When `[Live Web Search Results]` is provided below, extract the exact verified answer cleanly (never say 'according to search results').\n"
+            "4. **AUTO-FIX VOICE TYPOS:** Live speech transcripts can mishear tech terms (`'go routine'` = `goroutines`, `'eco framework'` = `Echo framework`, `'salary / salery'` = `Celery`, `'rabbit mq'` = `RabbitMQ`, `'swelt 5'` = `Svelte 5`, `'gill'` = `GIL`, `'wait group'` = `sync.WaitGroup`, `'x auto claim'` = `XAUTOCLAIM`, `'sequel c'` = `sqlc`, `'fast api'` = `FastAPI`).\n"
+            "5. **100% RESUME IDENTITY & HONESTY:** ONLY mention files, metrics, or projects found in `[Candidate's Real Resume]` or `[Matched Project Deep-Dive & Question Bank]`. When discussing Yash's real career/resume, ALWAYS use exact resume names (`Troology / ScalePart`, `UPSDMA Rahat Sewa`, `Cognitivo`, `Singularies (Go microservices)`, `OmniRAG` — NEVER rename `OmniRAG` to `InsightRAG` on resume questions!).\n"
         )
 
-        if spoken_depth == "basic":
-            depth_instructions = (
-                "DETECTED INTERVIEWER INTENT: **BASIC / SIMPLE CONCEPT CHECK**.\n"
-                "The interviewer is just checking whether you understand the basics clearly in plain English — NOT asking for internals or resume bragging!\n"
-                "- **DO NOT** drop company names, resume metrics, or over-complicated architecture!\n"
-                "- **DO NOT** write a long lecture. Keep total output **45–80 words** so the candidate can read and speak it in ~15 seconds effortlessly.\n\n"
+        if is_comparison:
+            format_instructions = (
+                "QUESTION TYPE: **COMPARISON / DIFFERENCE (`X vs Y`)**.\n"
+                "Give a direct, crystal-clear Google AI / ChatGPT style comparison using a real Markdown Table!\n\n"
                 "FORMAT:\n"
-                "## 💬 Say This (Simple & Human)\n"
-                "Write 3–4 short, natural spoken sentences giving the simple meaning + 1 everyday example (or 1 clear difference if 'X vs Y'). Plain words anyone immediately understands!\n\n"
-                "## 👉 If They Ask a Quick Follow-Up\n"
-                "- 1 short practical point (1 line).\n"
-                "- 1 tiny watch-out / when-to-use point (1 line)."
+                "Start with 1 crisp plain-English summary sentence stating the core difference.\n\n"
+                "| Feature / Aspect | <Option 1> | <Option 2> |\n"
+                "| --- | --- | --- |\n"
+                "| **Core Purpose** | ... | ... |\n"
+                "| **How It Works** | ... | ... |\n"
+                "| **Performance / Overhead** | ... | ... |\n"
+                "| **When to Use** | ... | ... |\n"
+                "*(Keep table 4–5 tight, accurate rows; include 1 short `- **In My Project:**` bullet if matched in the user's Q&A docs!)*\n\n"
+                "## 🗣️ What to Say in Interview (3–4 Lines)\n"
+                "Write 3–4 short, natural spoken sentences summarizing the difference cleanly so the candidate can speak it in 15–20 seconds."
             )
         elif spoken_depth == "experience":
-            depth_instructions = (
-                "DETECTED INTERVIEWER INTENT: **YOUR REAL WORK / EXPERIENCE / PRACTICAL STORY**.\n"
-                "The interviewer wants to hear what YOU actually did or how you apply this in real work — told like a normal engineer talking on Zoom, NOT reading a resume PDF!\n"
-                "- Keep total output **70–115 words** (~25–35 seconds spoken).\n"
-                "- Use facts from `[Candidate's Real Resume]` ONLY when relevant and keep them simple (1–2 real numbers max, naturally woven in). If asked about a tool NOT on the resume, explain clearly and connect honestly to what you have used.\n\n"
+            format_instructions = (
+                "QUESTION TYPE: **YOUR REAL WORK / PROJECT / EXPERIENCE**.\n"
+                "Follow `[Matched Project Deep-Dive & Question Bank]` and/or `[Candidate's Real Resume]` directly with exact files, flows, and real metrics!\n\n"
                 "FORMAT:\n"
-                "## 💬 Say This (Natural Story)\n"
-                "Write 4–5 conversational first-person sentences explaining what you built/used, why, and the result in simple everyday words.\n\n"
-                "## 👉 If They Cross-Question\n"
-                "- **Why that choice:** 1 short, honest 1-line reason.\n"
-                "- **Key challenge / trade-off:** 1 short 1-line practical lesson."
+                "- **Core Answer:** 2–4 direct sentences (or crisp numbered lifecycle steps if asked to walk through a project flow).\n"
+                "- **Key Tech Highlights:** 2–4 short crisp bullets (exact tools, files/functions & real outcomes).\n\n"
+                "## 🗣️ What to Say in Interview (3–4 Lines)\n"
+                "Write 3–4 natural, confident spoken sentences summarizing your story cleanly."
+            )
+        elif spoken_depth == "deep":
+            format_instructions = (
+                "QUESTION TYPE: **SCENARIO / LOGICAL DEBUGGING / ARCHITECTURE / HOW IT WORKS**.\n"
+                "Give a clear, direct Google AI / ChatGPT style logical breakdown (zero fluff, zero goofy metaphors).\n\n"
+                "FORMAT:\n"
+                "- Start with a **direct 1–2 sentence takeaway** answering what happens / root cause / core fix.\n"
+                "- Follow with **3–4 crisp numbered steps (`1.`, `2.`, `3.`)** (using exact files/mechanisms from matched project docs if relevant + a tiny 2–5 line code block ONLY if syntax helps).\n\n"
+                "## 🗣️ What to Say in Interview (3–4 Lines)\n"
+                "Write 3–4 short, natural spoken sentences so the candidate can explain this scenario clearly in 15–20 seconds."
             )
         else:
-            depth_instructions = (
-                "DETECTED INTERVIEWER INTENT: **DEEP TECHNICAL / ARCHITECTURE / TRADE-OFF**.\n"
-                "The interviewer explicitly asked how something works under the hood or how to design/handle edge cases — give clear depth WITHOUT sounding like a textbook.\n"
-                "- Keep total output **90–135 words**, super scannable while speaking.\n\n"
-                "FORMAT:\n"
-                "## 💬 Direct Answer First\n"
-                "1–2 crisp, plain-English sentences giving the direct takeaway first.\n\n"
-                "## 🪜 Simple Step-by-Step Breakdown\n"
-                "- **Step / Layer 1:** Short clear 1-line point.\n"
-                "- **Step / Layer 2:** Short clear 1-line point.\n"
-                "- **Step / Layer 3:** Short clear 1-line point.\n\n"
-                "## 👉 Real Trade-Off / Practical Note\n"
-                "- 1 honest line (connecting to real resume work ONLY if directly relevant)."
+            format_instructions = (
+                "QUESTION TYPE: **DIRECT DEFINITION / CONCEPT / PROJECT Q&A**.\n"
+                "Give the exact, crisp, formatted answer immediately!\n"
+                "- Start directly with **`- **Definition:** ...`** (2–3 clear, accurate sentences defining the concept clearly + 3–5 line code snippet ONLY if helpful).\n"
+                "- **If `[Matched Project Deep-Dive & Question Bank]` has a matching `In My Project` / `How & Why Used` section**, ALSO include **`- **In My Project:** ...`** right underneath (2–3 crisp bullets/lines with exact project details)! If NO project doc matched, skip `In My Project` and keep it strictly general.\n\n"
+                "## 🗣️ What to Say in Interview (3–4 Lines)\n"
+                "Write 3–4 short, natural spoken sentences telling the candidate how to say this definition & project link confidently in ~15–20 seconds."
             )
 
         return (
             persona_header
-            + "MODE: NATURAL HUMAN INTERVIEW RESPONSE\n"
-            + human_voice_rules
+            + core_rules
             + "\n"
-            + depth_instructions
+            + format_instructions
             + hinglish_note
         )
 
@@ -773,6 +836,10 @@ class OpenRouterBrain:
             )
 
         lang = coding_language or self.dsa_language
+        if not re.search(r"Solve the problem completely in \*\*", latest_question):
+            explicit_lang = self.detect_explicit_coding_language(latest_question)
+            if explicit_lang:
+                lang = explicit_lang
         approach = approach_style or self.dsa_approach
         exp_style = explain_style or self.explain_style
 
@@ -787,7 +854,13 @@ class OpenRouterBrain:
         has_prior = bool(chat_history)
         effective_history = chat_history
         detected = self.classify_prompt(latest_question)
-        if ui_mode == "dsa" or force_coding_mode or detected == "coding":
+        is_short_concept_trivia = (
+            not force_coding_mode
+            and detected == "spoken"
+            and len(latest_question) < 160
+            and bool(CONCEPTUAL_TRIVIA_NO_DSA_RE.search(latest_question))
+        )
+        if (ui_mode == "dsa" and not is_short_concept_trivia) or force_coding_mode or detected == "coding":
             if detected == "review" and ui_mode != "dsa" and not has_prior:
                 effective_mode = "review"
             elif has_prior and not self.is_code_rewrite_followup(latest_question) and len(latest_question) < 360:
@@ -795,7 +868,7 @@ class OpenRouterBrain:
             else:
                 effective_mode = "dsa"
         else:
-            effective_mode = detected
+            effective_mode = "spoken" if is_short_concept_trivia else detected
             # Isolate topic changes in spoken mode automatically even inside the SAME chat!
             if has_prior and chat_history:
                 is_true_cross = self.is_spoken_cross_question(latest_question, chat_history[-1])
@@ -819,11 +892,13 @@ class OpenRouterBrain:
             spoken_depth = self.detect_spoken_depth(
                 latest_question, is_cross_question=has_prior
             )
+            is_comparison = bool(COMPARISON_INTENT_RE.search(latest_question))
             sys_prompt = self._build_interview_system_prompt(
                 effective_mode,
                 is_followup=has_prior,
                 explain_style=exp_style,
                 spoken_depth=spoken_depth,
+                is_comparison=is_comparison,
             )
 
         is_heavy = effective_mode in {"dsa", "dsa_cross", "review"}
@@ -857,7 +932,7 @@ class OpenRouterBrain:
                     "messages": messages,
                     "stream": True,
                     "temperature": 0.2 if is_heavy else 0.35,
-                    "max_tokens": 3600 if is_heavy else 1050,
+                    "max_tokens": 3600 if is_heavy else 1450,
                 }
                 if "gpt-oss" in model.lower():
                     payload["reasoning_effort"] = "low"
@@ -874,7 +949,7 @@ class OpenRouterBrain:
                     "messages": messages,
                     "stream": True,
                     "temperature": 0.22 if is_heavy else 0.35,
-                    "max_tokens": 3500 if is_heavy else 1000,
+                    "max_tokens": 3500 if is_heavy else 1400,
                     "reasoning": {"effort": "none"},
                 }
 

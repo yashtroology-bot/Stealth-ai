@@ -175,6 +175,13 @@ def check_win32_stealth_and_dsa_panel() -> None:
     win.set_recording_state(False)
     assert "Listen" in win.listen_btn.text()
 
+    # Test Markdown Comparison Table rendering to clean dark HTML <table>
+    from src.stealth_overlay import markdown_to_hud_html
+    tbl_html = markdown_to_hud_html(
+        "| Aspect | Threading | Multiprocessing |\n| --- | --- | --- |\n| GIL | Shared | Separate |"
+    )
+    assert "<table" in tbl_html and "<th" in tbl_html and "Separate" in tbl_html
+
     win.close()
     print("[PASS] Screen-Share Stealth (0x11) + DSA Panel + Multi-Chat Tabs + Language Picker Verified!")
 
@@ -198,6 +205,9 @@ def check_manual_recording_and_dsa_grounding() -> None:
 
     assert OpenRouterBrain.is_coding_prompt("Write a Python function for Two Sum with time complexity.")
     assert not OpenRouterBrain.is_coding_prompt("Tell me about a time you resolved a team conflict.")
+    assert not OpenRouterBrain.is_coding_prompt("Is it possible to return multiple values from a function in Go?")
+    q_go_built = LiveSearchService.build_search_query("Is it possible to return multiple values from a function in Go?")
+    assert "go" in q_go_built.lower() and "multiple" in q_go_built.lower(), f"Bad query: {q_go_built!r}"
 
     # Verify smart spoken cross-question vs topic-switch isolation + logistics detection
     last_turn = (
@@ -223,6 +233,12 @@ def check_manual_recording_and_dsa_grounding() -> None:
     assert OpenRouterBrain.detect_spoken_depth("Tell me about yourself and your AI projects") == "experience"
     assert OpenRouterBrain.detect_spoken_depth("How did you reduce latency in OmniRAG?") == "experience"
     assert OpenRouterBrain.detect_spoken_depth("How does React Fiber reconciliation work internally?") == "deep"
+
+    # Verify SDE-I Go / Python auto language selection & pill availability
+    from src.session_store import DSA_LANGUAGES
+    assert "Go" in DSA_LANGUAGES and "Python" in DSA_LANGUAGES
+    assert OpenRouterBrain.detect_explicit_coding_language("Write a worker pool using goroutines and channels") == "Go"
+    assert OpenRouterBrain.detect_explicit_coding_language("Write a FastAPI endpoint that queues a Celery task") == "Python"
 
     svc = LiveSearchService(enabled=True)
     res = svc.search_dsa_grounding(
@@ -277,7 +293,20 @@ def check_hybrid_rag_engine() -> None:
         r2 = rag.retrieve_relevant_context("What is the update on our payment webhook sprint task?")
         assert r2.hit_count >= 1 and "BullMQ" in r2.formatted_context, f"Got: {r2}"
 
-        print(f"[PASS] Hybrid Vector-BM25 RAG Verified ({chunk_cnt} Resume chunks + Meeting Task recall in <3ms)!")
+        # 3. Question Bank / Project KB ingestion preserves Resume & matches exact Q&As
+        sample_kb = (
+            "### Q1. What is a Webhook? How is it different from Polling?\n"
+            "- Definition: A Webhook is an event-driven HTTP POST callback pushed automatically.\n"
+            "- In My Project: Sits between producer microservices and external subscriber servers.\n\n"
+            "### Q2. What is Python GIL?\n"
+            "- Definition: Global Interpreter Lock allows one thread to run Python bytecode per process."
+        )
+        kb_cnt = rag.ingest_knowledge_doc_text(sample_kb, doc_label="Webhook Engine", replace_doc_label=True)
+        assert kb_cnt >= 2 and rag.get_stats()["resume_chunks"] == chunk_cnt
+        r3 = rag.retrieve_relevant_context("What is a Webhook and how is it different from Polling?")
+        assert r3.hit_count >= 1 and r3.kb_strong_match and "Webhook Engine" in r3.formatted_context, f"Got: {r3}"
+
+        print(f"[PASS] Hybrid Vector-BM25 RAG Verified ({chunk_cnt} Resume chunks + {kb_cnt} KB chunks + Meeting Task recall in <3ms)!")
 
 
 def check_screen_solve_capture_and_parser() -> None:

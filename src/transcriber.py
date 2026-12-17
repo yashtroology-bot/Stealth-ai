@@ -100,14 +100,22 @@ class InterviewTranscriber:
         self.language = language
         self.min_words_for_auto_answer = min_words_for_auto_answer
 
-        self._client = httpx.Client(
-            timeout=httpx.Timeout(18.0, connect=4.5),
-            limits=httpx.Limits(
-                max_keepalive_connections=4,
-                max_connections=8,
-                keepalive_expiry=20.0,
-            ),
+        limits = httpx.Limits(
+            max_keepalive_connections=4,
+            max_connections=8,
+            keepalive_expiry=20.0,
         )
+        try:
+            self._client = httpx.Client(
+                timeout=httpx.Timeout(18.0, connect=4.5),
+                limits=limits,
+                transport=httpx.HTTPTransport(local_address="0.0.0.0"),
+            )
+        except Exception:
+            self._client = httpx.Client(
+                timeout=httpx.Timeout(18.0, connect=4.5),
+                limits=limits,
+            )
         self._lock = threading.Lock()
         self._turns: collections.deque[TranscriptTurn] = collections.deque(maxlen=8)
 
@@ -136,12 +144,12 @@ class InterviewTranscriber:
             )
 
         stt_vocab_hint = (
-            "Full-Stack AI Engineer technical interview: Python, FastAPI, LLMs, AI Agents, RAG, "
-            "LangChain, LangGraph, LlamaIndex, ChromaDB, pgvector, Cross-Encoder reranking, hybrid search, "
-            "function calling, tool calling, prompt engineering, structured outputs, Pydantic, Zod, "
-            "LoRA, QLoRA, fine-tuning, vLLM, TGI, quantization, PyTorch, OpenAI, Anthropic, Gemini, Groq, "
-            "SSE streaming, WebSockets, WebRTC, voice AI, LLM evaluation, RAGAS, observability, "
-            "React, Next.js, TypeScript, Node.js, Redis, BullMQ, MongoDB, PostgreSQL, AWS, Docker."
+            "SDE-I Full Stack Engineer technical interview: Golang, Go, Echo framework, goroutines, "
+            "channels, buffered channels, select statement, sync.WaitGroup, sync.Mutex, race condition, "
+            "Python, FastAPI, Django, GIL Global Interpreter Lock, multi-threading, multiprocessing, "
+            "Celery workers, Celery Beat, RabbitMQ, exchanges, routing keys, acknowledgment, dead letter queue, "
+            "Redis, Redis Streams, Pub/Sub, TTL, cache invalidation, Svelte 5, runes, React.js, TypeScript, "
+            "PostgreSQL, MongoDB, Docker, GitLab CI/CD, Linux Ubuntu, Prometheus, Grafana, REST APIs."
         )
 
         # Primary + independent Groq Whisper backup pool for zero-drop resilience

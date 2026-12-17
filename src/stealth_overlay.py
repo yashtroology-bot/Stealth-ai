@@ -325,9 +325,11 @@ def _highlight_code_html(raw_code: str) -> str:
 def _detect_section_anchor(heading_text: str) -> tuple[str, str, str]:
     """Returns `(anchor_name, border_color, bg_color)` for DSA & Interview section headings."""
     low = re.sub(r"[\u2010-\u2015]", "-", heading_text.lower())
-    if "what to say" in low or "quick spoken" in low or "direct answer" in low:
+    if "what to say" in low or "speak in interview" in low or "quick spoken" in low or "direct answer" in low:
         return "sec-intuition", "#34d399", "rgba(6, 95, 70, 0.52)"
-    if "key points" in low:
+    if "comparison" in low or "difference" in low or "table" in low:
+        return "sec-steps", "#38bdf8", "rgba(12, 74, 110, 0.44)"
+    if "key points" in low or "definition" in low:
         return "sec-steps", "#38bdf8", "rgba(12, 74, 110, 0.44)"
     if "hinglish" in low:
         return "sec-hinglish", "#f59e0b", "rgba(120, 53, 15, 0.44)"
@@ -383,10 +385,60 @@ def markdown_to_hud_html(md_text: str, font_size_px: int = 14) -> str:
 
     lines = escaped.splitlines()
     html_lines: list[str] = []
-    for line in lines:
+    i = 0
+    n_lines = len(lines)
+    while i < n_lines:
+        line = lines[i]
         stripped = line.strip()
         if not stripped:
             html_lines.append("<div style='height:6px;'></div>")
+            i += 1
+            continue
+
+        # Markdown Tables (`| Col A | Col B |` + `| --- | --- |`)
+        if (
+            stripped.startswith("|")
+            and stripped.endswith("|")
+            and i + 1 < n_lines
+            and re.match(r"^\|\s*:?-{2,}", lines[i + 1].strip())
+        ):
+            headers = [c.strip() for c in stripped.strip("|").split("|")]
+            table_rows: list[list[str]] = []
+            i += 2  # skip header + separator line
+            while i < n_lines:
+                row_s = lines[i].strip()
+                if not (row_s.startswith("|") and row_s.endswith("|")):
+                    break
+                cells = [c.strip() for c in row_s.strip("|").split("|")]
+                table_rows.append(cells)
+                i += 1
+
+            tbl = [
+                f"<table width='100%' cellspacing='0' cellpadding='6' "
+                f"style='margin:8px 0;border-collapse:collapse;border:1px solid #334155;"
+                f"background:#020617;font-size:{max(12, font_size_px - 1)}px;'>"
+            ]
+            tbl.append("<tr style='background:#0f172a;'>")
+            for h_cell in headers:
+                tbl.append(
+                    f"<th align='left' style='border:1px solid #334155;padding:6px 9px;"
+                    f"color:#7dd3fc;font-weight:bold;'>{h_cell}</th>"
+                )
+            tbl.append("</tr>")
+            for r_idx, row_cells in enumerate(table_rows):
+                bg_row = "#0b1120" if r_idx % 2 == 0 else "#020617"
+                tbl.append(f"<tr style='background:{bg_row};'>")
+                for c_idx in range(len(headers)):
+                    val = row_cells[c_idx] if c_idx < len(row_cells) else ""
+                    txt_col = "#fde047" if c_idx == 0 else "#e2e8f0"
+                    fw = "bold" if c_idx == 0 else "normal"
+                    tbl.append(
+                        f"<td style='border:1px solid #1e293b;padding:5px 9px;"
+                        f"color:{txt_col};font-weight:{fw};'>{val}</td>"
+                    )
+                tbl.append("</tr>")
+            tbl.append("</table>")
+            html_lines.append("".join(tbl))
             continue
 
         # Markdown Headings (`## ...`, `### ...`)
@@ -401,6 +453,7 @@ def markdown_to_hud_html(md_text: str, font_size_px: int = 14) -> str:
                 f"font-size:{font_size_px + 1}px;font-weight:bold;color:#f8fafc;'>"
                 f"{h_txt}</div>"
             )
+            i += 1
             continue
 
         # Numbered Steps (`1. ...`, `2. ...`)
@@ -413,6 +466,7 @@ def markdown_to_hud_html(md_text: str, font_size_px: int = 14) -> str:
                 f"padding:1px 6px;border-radius:999px;font-size:{font_size_px - 2}px;'>{step_no}</span> "
                 f"{content}</div>"
             )
+            i += 1
             continue
 
         # Indented Sub-bullets (e.g., Dry Run trace steps)
@@ -428,6 +482,7 @@ def markdown_to_hud_html(md_text: str, font_size_px: int = 14) -> str:
             )
         else:
             html_lines.append(f"<div style='margin:3px 0;'>{stripped}</div>")
+        i += 1
 
     final_html = "".join(html_lines)
     for idx, block_html in enumerate(code_blocks):
@@ -652,6 +707,7 @@ class StealthOverlayWindow(QWidget):
         on_set_custom_context: Callable[[str], None] | None = None,
         on_connect_mongodb: Callable[[str], None] | None = None,
         on_ingest_resume: Callable[[str], None] | None = None,
+        on_ingest_kb_doc: Callable[[str], None] | None = None,
         on_add_rag_note: Callable[[str], None] | None = None,
         on_preview_rag: Callable[[], None] | None = None,
         on_clear_resume: Callable[[], None] | None = None,
@@ -687,12 +743,13 @@ class StealthOverlayWindow(QWidget):
         self._on_change_approach = on_change_approach or (lambda _a: None)
         self._on_change_explain_style = on_change_explain_style or (lambda _s: None)
         self._on_toggle_web_mode = on_toggle_web_mode
-        self._web_all_mode = False
+        self._web_all_mode = True
         self._on_change_custom_context = (
             on_set_custom_context or on_change_custom_context or (lambda _c: None)
         )
         self._on_connect_mongodb = on_connect_mongodb or (lambda _u: None)
         self._on_ingest_resume = on_ingest_resume or (lambda _r: None)
+        self._on_ingest_kb_doc = on_ingest_kb_doc or (lambda _k: None)
         self._on_add_rag_note = on_add_rag_note or (lambda _n: None)
         self._on_preview_rag = on_preview_rag or (lambda: None)
         self._on_clear_resume = on_clear_resume or (lambda: None)
@@ -989,9 +1046,9 @@ class StealthOverlayWindow(QWidget):
         self.iv_explain_btn.clicked.connect(self._toggle_explain_style)
 
         self.web_btn = self._make_btn(
-            "⚡ Web: FAST",
-            btn_base + "QPushButton { background:rgba(6,78,59,215); color:#a7f3d0; }",
-            "FAST = Instant sub-second answers (searches web only for 2024-2026 latest topics). Click to force Web Search on ALL questions!",
+            "🌐 Web: ALL",
+            btn_base + "QPushButton { background:rgba(3,105,161,225); color:#e0f2fe; }",
+            "ON: Searches Google/Web on every technical question (~1.2s). Click to switch to FAST zero-search mode!",
         )
         self.web_btn.clicked.connect(self._handle_toggle_web_mode)
 
@@ -1122,15 +1179,23 @@ class StealthOverlayWindow(QWidget):
             btn_base + "QPushButton { background:rgba(2,132,199,235); color:#ffffff; }",
             "Chunk, vectorize & save Resume (text or .pdf/.txt path) into Hot RAM + MongoDB!",
         )
-        idx_resume_btn.clicked.connect(self._handle_index_resume)
+        idx_resume_btn.clicked.connect(lambda: self._submit_rag_text_action(self._on_ingest_resume, "Paste Resume text or .pdf/.txt path first!"))
+
+        idx_kb_btn = self._make_btn(
+            "📚 Index Q&A/PDF",
+            btn_base + "QPushButton { background:rgba(5,150,105,235); color:#ffffff; }",
+            "Index Question Bank / Project Deep-Dive (text or .pdf/.txt path) WITHOUT replacing your Resume!",
+        )
+        idx_kb_btn.clicked.connect(lambda: self._submit_rag_text_action(self._on_ingest_kb_doc, "Paste Question Bank / Project Doc or .pdf/.txt path first!"))
 
         add_task_btn = self._make_btn(
             "📌 Save Task/Note",
             btn_base + "QPushButton { background:rgba(109,40,217,225); color:#f5f3ff; }",
             "Save meeting action item, sprint task, or project note to MongoDB RAG!",
         )
-        add_task_btn.clicked.connect(self._handle_save_rag_task)
+        add_task_btn.clicked.connect(lambda: self._submit_rag_text_action(self._on_add_rag_note, "Type a meeting task or note in the RAG box first!"))
         r_top.addWidget(idx_resume_btn)
+        r_top.addWidget(idx_kb_btn)
         r_top.addWidget(add_task_btn)
 
         r_bot = QHBoxLayout()
@@ -2231,23 +2296,14 @@ class StealthOverlayWindow(QWidget):
         self._release_typing_focus()
         self._on_connect_mongodb(uri)
 
-    def _handle_index_resume(self) -> None:
+    def _submit_rag_text_action(self, callback: Callable[[str], None], empty_msg: str) -> None:
         raw = self.rag_text_box.toPlainText().strip()
         if not raw:
-            self.set_status("Paste your Resume text (or PDF/TXT path) in the RAG box first!")
+            self.set_status(empty_msg)
             return
         self.rag_text_box.clear()
         self._release_typing_focus()
-        self._on_ingest_resume(raw)
-
-    def _handle_save_rag_task(self) -> None:
-        raw = self.rag_text_box.toPlainText().strip()
-        if not raw:
-            self.set_status("Type a meeting task or project note in the RAG box first!")
-            return
-        self.rag_text_box.clear()
-        self._release_typing_focus()
-        self._on_add_rag_note(raw)
+        callback(raw)
 
     def set_rag_badge(self, label: str, mongo_connected: bool) -> None:
         btn_base = (

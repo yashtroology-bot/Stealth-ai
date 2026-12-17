@@ -59,7 +59,7 @@ class MeetingAssistantCoordinator:
 
         self.ui_mode = initial_ui_mode if initial_ui_mode in {"dsa", "interview"} else "dsa"
         self.auto_answer = settings.auto_answer_enabled
-        self.web_search_all = False  # FAST mode by default: zero 1.9s web stall on spoken interview/resume questions!
+        self.web_search_all = True  # Live Google/Web search ON by default so every tech question gets exact Google-grounded answers!
         self.sessions = ChatSessionManager(
             initial_mode=self.ui_mode,
             context_ttl_minutes=settings.chat_context_ttl_minutes,
@@ -341,6 +341,31 @@ class MeetingAssistantCoordinator:
                     self.bridge.status_changed.emit("Could not extract text from Resume input.")
             except Exception as exc:
                 self.bridge.status_changed.emit(f"Resume import error: {exc}")
+
+        self._executor.submit(_worker)
+
+    def ingest_kb_doc_input(self, raw_text_or_path: str) -> None:
+        cleaned = raw_text_or_path.strip().strip('"').strip("'")
+        if not cleaned:
+            return
+
+        def _worker() -> None:
+            try:
+                maybe_path = Path(cleaned)
+                if len(cleaned) < 260 and "\n" not in cleaned and maybe_path.exists():
+                    count = self.rag.ingest_knowledge_doc_file(maybe_path)
+                else:
+                    count = self.rag.ingest_knowledge_doc_text(cleaned, doc_label="Project Q&A")
+                self._emit_rag_badge()
+                if count > 0:
+                    sync_tag = " + Synced to MongoDB!" if self.rag.is_mongo_connected else " (Local Hot RAM ready!)"
+                    self.bridge.status_changed.emit(
+                        f"📚 Indexed Q&A/Project Doc ({count} chunks — Resume safe!){sync_tag}"
+                    )
+                else:
+                    self.bridge.status_changed.emit("Could not extract text from Q&A/Project input.")
+            except Exception as exc:
+                self.bridge.status_changed.emit(f"Q&A/Doc import error: {exc}")
 
         self._executor.submit(_worker)
 
@@ -688,7 +713,11 @@ class MeetingAssistantCoordinator:
                         )
                         if session_id == self.sessions.active_id:
                             self.bridge.sessions_updated.emit()
-            elif len(question_text) < 360 and not self.brain.is_logistics_only(question_text):
+            elif (
+                len(question_text) < 360
+                and not rag_res.kb_strong_match
+                and not self.brain.is_logistics_only(question_text)
+            ):
                 need_web = (
                     self.web_search_all
                     or self.search_service.should_search_fast_interview(question_text)
@@ -838,6 +867,7 @@ def main() -> int:
         on_set_custom_context=coordinator.set_custom_user_context,
         on_connect_mongodb=coordinator.connect_mongodb_uri,
         on_ingest_resume=coordinator.ingest_resume_input,
+        on_ingest_kb_doc=coordinator.ingest_kb_doc_input,
         on_add_rag_note=coordinator.add_rag_task_or_note,
         on_preview_rag=coordinator.preview_rag_memory,
         on_clear_resume=coordinator.clear_resume_memory,

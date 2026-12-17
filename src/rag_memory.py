@@ -51,7 +51,7 @@ PERSONAL_RESUME_QUERY_RE = re.compile(
     r"\btell me about a (time|challenge|bug|system|feature)\b|"
     r"\bbiggest (challenge|achievement|strength|weakness)\b|"
     r"\bwhy should we hire you\b|"
-    r"\b(?:scalepart|cognitivo|omnirag|singularies|troology)\b)",
+    r"\b(?:scalepart|cognitivo|omnirag|singularies|troology|rahat\s*sewa|upsdma|monday\.com|paypal|insightrag|webhook\s*engine|delivery\s*engine|ai-rag-project)\b)",
     re.IGNORECASE,
 )
 
@@ -196,6 +196,7 @@ class RagRetrievalResult:
     formatted_context: str = ""
     badge_label: str = ""
     hit_count: int = 0
+    kb_strong_match: bool = False
 
 
 class MongoHybridRagEngine:
@@ -254,6 +255,7 @@ class MongoHybridRagEngine:
     def get_stats(self) -> dict[str, object]:
         with self._lock:
             resume_cnt = sum(1 for c in self._chunks.values() if c.category == "resume")
+            kb_cnt = sum(1 for c in self._chunks.values() if c.category == "kb_doc")
             task_cnt = sum(
                 1 for c in self._chunks.values() if c.category in {"meeting_task", "custom_note"}
             )
@@ -262,6 +264,7 @@ class MongoHybridRagEngine:
                 "mongo_connected": self._mongo_connected,
                 "status_note": self._mongo_status_note,
                 "resume_chunks": resume_cnt,
+                "kb_docs": kb_cnt,
                 "task_notes": task_cnt,
                 "qa_memories": qa_cnt,
                 "total_chunks": len(self._chunks),
@@ -270,14 +273,16 @@ class MongoHybridRagEngine:
     def get_short_badge(self) -> str:
         stats = self.get_stats()
         rc = int(stats["resume_chunks"])  # type: ignore[arg-type]
+        kc = int(stats["kb_docs"])  # type: ignore[arg-type]
         tc = int(stats["task_notes"])  # type: ignore[arg-type]
         qc = int(stats["qa_memories"])  # type: ignore[arg-type]
-        total = rc + tc + qc
+        mem_cnt = kc + tc + qc
+        total = rc + mem_cnt
         prefix = "🟢 Mongo RAG" if stats["mongo_connected"] else "🧠 Local RAG"
         if rc > 0:
-            return f"{prefix} ({rc} Resume • {tc + qc} Mem)"
+            return f"{prefix} ({rc} Resume • {mem_cnt} KB/Mem)"
         if total > 0:
-            return f"{prefix} ({total} Mem)"
+            return f"{prefix} ({total} KB/Mem)"
         return f"{prefix}"
 
     # ---- Local Cache Persistence & IDF Index ----
@@ -642,6 +647,126 @@ class MongoHybridRagEngine:
         text = self.extract_text_from_file(file_path)
         return self.ingest_resume_text(text, replace_existing=replace_existing)
 
+    @classmethod
+    def split_knowledge_doc_into_chunks(
+        cls,
+        doc_text: str,
+        doc_label: str = "Project Q&A",
+    ) -> list[MemoryChunk]:
+        """
+        Smart Q&A / Project Documentation chunker:
+          - Splits strictly on Q&A headers (`### Q1. ...`, `**Q1. ...**`) and Markdown sections (`## `, `### `)
+          - Keeps complete `Definition + In My Project` blocks intact inside a single chunk (up to ~1350 chars)
+          - Never touches or overwrites `resume` chunks!
+        """
+        cleaned = re.sub(r"\r\n?", "\n", doc_text).strip()
+        if not cleaned:
+            return []
+
+        label = (doc_label or "Project Q&A").strip()
+        q_header_re = re.compile(
+            r"^\s*(?:(?:#{1,4}\s+(.+))|(\*\*Q\d+\..+?\*\*))$",
+            re.IGNORECASE,
+        )
+
+        sections: list[tuple[str, list[str]]] = []
+        cur_heading = f"{label}: Overview"
+        cur_lines: list[str] = []
+
+        for raw_ln in cleaned.splitlines():
+            ln_s = raw_ln.strip()
+            m = q_header_re.match(ln_s)
+            if m:
+                if any(x.strip() for x in cur_lines):
+                    sections.append((cur_heading, cur_lines))
+                hdr_txt = (m.group(1) or m.group(2) or "").strip(" *#-–—")
+                # Strip markdown bold wrappers inside question titles
+                hdr_txt = hdr_txt.replace("**", "").strip()
+                cur_heading = f"{label}: {hdr_txt}"[:130]
+                cur_lines = [raw_ln.rstrip()]
+            else:
+                cur_lines.append(raw_ln.rstrip())
+
+        if any(x.strip() for x in cur_lines):
+            sections.append((cur_heading, cur_lines))
+
+        now = time.time()
+        chunks: list[MemoryChunk] = []
+        max_chunk_chars = 2400
+
+        for sec_name, lines in sections:
+            body = "\n".join(lines).strip()
+            if not body or body == "---":
+                continue
+            if len(body) <= max_chunk_chars:
+                chunks.append(cls._make_chunk("kb_doc", sec_name, body, now))
+                continue
+
+            # Split oversized sections cleanly at paragraph / blank line / table boundaries
+            paragraphs = re.split(r"\n\s*\n", body)
+            buf = ""
+            part_no = 1
+            for para in paragraphs:
+                p_s = para.strip()
+                if not p_s:
+                    continue
+                if not buf:
+                    buf = p_s
+                elif len(buf) + len(p_s) + 2 <= max_chunk_chars:
+                    buf = f"{buf}\n\n{p_s}"
+                else:
+                    sec_part = sec_name if part_no == 1 else f"{sec_name} (Part {part_no})"
+                    chunks.append(cls._make_chunk("kb_doc", sec_part, buf, now))
+                    part_no += 1
+                    buf = p_s
+            if buf:
+                sec_part = sec_name if part_no == 1 else f"{sec_name} (Part {part_no})"
+                chunks.append(cls._make_chunk("kb_doc", sec_part, buf, now))
+
+        return chunks
+
+    def ingest_knowledge_doc_text(
+        self,
+        doc_text: str,
+        *,
+        doc_label: str = "Project Q&A",
+        replace_doc_label: bool = False,
+    ) -> int:
+        label = (doc_label or "Project Q&A").strip()
+        new_chunks = self.split_knowledge_doc_into_chunks(doc_text, doc_label=label)
+        if not new_chunks:
+            return 0
+
+        prefix = f"{label}:"
+        with self._lock:
+            if replace_doc_label:
+                self._chunks = {
+                    k: v
+                    for k, v in self._chunks.items()
+                    if not (v.category == "kb_doc" and v.section.startswith(prefix))
+                }
+            for ch in new_chunks:
+                self._chunks[ch.doc_id] = ch
+            self._rebuild_idf_unlocked()
+
+        self._save_local_cache()
+        self._upsert_chunks_to_mongo_async(new_chunks)
+        return len(new_chunks)
+
+    def ingest_knowledge_doc_file(
+        self,
+        file_path: str | Path,
+        *,
+        doc_label: str = "",
+        replace_doc_label: bool = False,
+    ) -> int:
+        p = Path(file_path)
+        text = self.extract_text_from_file(p)
+        label = doc_label.strip() or p.stem.replace("_", " ").replace("-", " ").title()
+        return self.ingest_knowledge_doc_text(
+            text, doc_label=label, replace_doc_label=replace_doc_label
+        )
+
     def add_task_or_note(
         self, note_text: str, section: str = "Meeting Task / Note"
     ) -> MemoryChunk | None:
@@ -668,8 +793,12 @@ class MongoHybridRagEngine:
     def get_resume_preview_markdown(self) -> str:
         with self._lock:
             res_chunks = [c for c in self._chunks.values() if c.category == "resume"]
+            kb_chunks = sorted(
+                [c for c in self._chunks.values() if c.category == "kb_doc"],
+                key=lambda x: x.section,
+            )
             task_chunks = sorted(
-                [c for c in self._chunks.values() if c.category == "meeting_task"],
+                [c for c in self._chunks.values() if c.category in {"meeting_task", "custom_note"}],
                 key=lambda x: x.updated_at,
                 reverse=True,
             )
@@ -686,6 +815,14 @@ class MongoHybridRagEngine:
                 lines.append(f"- **{c.section}:** {snippet}")
         else:
             lines.append("\n- *No Resume indexed yet — paste your Resume or click `[📄 Upload PDF/TXT]`!*")
+
+        if kb_chunks:
+            lines.append(f"\n**📚 Indexed Project Docs & Question Banks ({len(kb_chunks)} Q&A/section chunks):**")
+            for k in kb_chunks[:8]:
+                snippet = k.content.replace("\n", " ")
+                if len(snippet) > 115:
+                    snippet = snippet[:112] + "..."
+                lines.append(f"- **{k.section}:** {snippet}")
 
         if task_chunks:
             lines.append(f"\n**📌 Saved Meeting Tasks & Notes ({len(task_chunks)}):**")
@@ -772,7 +909,7 @@ class MongoHybridRagEngine:
         question: str,
         *,
         is_dsa: bool = False,
-        top_k: int = 4,
+        top_k: int = 5,
     ) -> RagRetrievalResult:
         if not self.enabled or not question.strip():
             return RagRetrievalResult()
@@ -799,6 +936,7 @@ class MongoHybridRagEngine:
                 continue
             # Skip heavy resume chunks on pure basic concept questions ("What is X?" / "X vs Y") and DSA problems
             # so answers stay simple, human, and never shoehorn unrelated project bragging!
+            # NOTE: `kb_doc` is intentionally kept active on BOTH basic definitions and project questions!
             if ch.category == "resume" and ((is_dsa and not is_personal_q) or is_basic_conceptual):
                 continue
 
@@ -818,7 +956,20 @@ class MongoHybridRagEngine:
             hybrid_score = 0.52 * cos_sim + 0.48 * kw_score
 
             # 3. Intent-Aware Category Boosting
-            if ch.category == "resume":
+            if ch.category == "kb_doc":
+                sec_tokens = set(_tokenize_for_rag(ch.section))
+                if sec_tokens and q_tokens:
+                    title_overlap = q_tokens & sec_tokens
+                    if title_overlap:
+                        title_weight = sum(idf_map.get(t, 1.3) for t in title_overlap)
+                        title_denom = max(1.5, sum(sorted((idf_map.get(t, 1.0) for t in q_tokens), reverse=True)[:4]))
+                        title_ratio = min(1.0, title_weight / title_denom)
+                        hybrid_score += 0.36 * title_ratio
+                # Extra boost if user specifically references their project docs
+                if is_personal_q and ("overview" in ch.section.lower() or "pitch" in ch.section.lower() or "lifecycle" in ch.section.lower()):
+                    hybrid_score += 0.12
+
+            elif ch.category == "resume":
                 if is_personal_q:
                     # Guarantee core Resume Profile/Projects surface on "Tell me about yourself" / project questions!
                     sec_low = ch.section.lower()
@@ -835,7 +986,6 @@ class MongoHybridRagEngine:
                     hybrid_score += 0.08
 
             elif ch.category == "qa_history":
-                # Gentle recency decay so fresh meeting tasks/discussions rank higher
                 age_hours = max(0.0, (now - ch.updated_at) / 3600.0)
                 recency_bonus = 0.07 if age_hours <= 48 else 0.0
                 if is_task_q:
@@ -851,12 +1001,19 @@ class MongoHybridRagEngine:
             return RagRetrievalResult()
 
         scored.sort(key=lambda pair: pair[0], reverse=True)
+        top_score = scored[0][0]
+        top_is_kb = scored[0][1].category == "kb_doc"
+        kb_strong_match = bool(top_is_kb and top_score >= 0.48)
+
         chosen = [ch for _, ch in scored[:top_k]]
 
+        kb_blocks: list[str] = []
         resume_blocks: list[str] = []
         memory_blocks: list[str] = []
         for ch in chosen:
-            if ch.category == "resume":
+            if ch.category == "kb_doc":
+                kb_blocks.append(f"• [{ch.section}]:\n{ch.content}")
+            elif ch.category == "resume":
                 resume_blocks.append(f"• [{ch.section}]: {ch.content}")
             elif ch.category in {"meeting_task", "custom_note"}:
                 memory_blocks.append(f"• [Saved Task / Meeting Note — {ch.section}]: {ch.content}")
@@ -864,6 +1021,11 @@ class MongoHybridRagEngine:
                 memory_blocks.append(f"• [{ch.section}]: {ch.content}")
 
         sections_out: list[str] = []
+        if kb_blocks:
+            sections_out.append(
+                "[Matched Project Deep-Dive & Question Bank (EXACT REFERENCE FROM USER'S PDF — Use its exact definitions, format, project details, file paths & metrics!)]:\n"
+                + "\n\n".join(kb_blocks)
+            )
         if resume_blocks:
             sections_out.append(
                 "[Candidate's Real Resume & Project Knowledge (MongoDB RAG — Use these real projects, stack & metrics naturally in first-person when relevant!)]:\n"
@@ -880,4 +1042,5 @@ class MongoHybridRagEngine:
             formatted_context="\n\n".join(sections_out),
             badge_label=f"{src_name} ({len(chosen)} hits)",
             hit_count=len(chosen),
+            kb_strong_match=kb_strong_match,
         )
